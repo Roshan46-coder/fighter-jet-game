@@ -1,0 +1,1 @@
+{"name":"fleet-range","private":true,"type":"module","scripts":{"dev":"vite --open","build":"tsc && vite build","lint":"eslint src","tune":"tsx src/tune.ts"},"dependencies":{"three":"^0.188.0"},"devDependencies":{"@types/three":"^0.188.0","eslint":"^10.17.0","tsx":"^4.23.16","typescript":"^6.0.3","typescript-eslint":"^8.77.0","vite":"^8.4.6"}}
