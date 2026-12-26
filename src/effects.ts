@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { createGlowTexture, createSmokeTexture } from './textures';
-import { SEA_LEVEL } from './terrain';
 
 interface TrailRibbon {
   mesh: THREE.Mesh;
@@ -54,6 +53,8 @@ export interface EffectsSystem {
     crashed: boolean,
     gearDown: boolean,
     sunColor: THREE.Color,
+    seaLevel: number,
+    hasWater: boolean,
   ) => void;
 }
 
@@ -365,6 +366,8 @@ export function createEffects(): EffectsSystem {
     crashed: boolean,
     gearDown: boolean,
     sunColor: THREE.Color,
+    seaLevel: number,
+    hasWater: boolean,
   ) => {
     const speed = jetVel.length();
     backDir.set(0, 0, 1).applyQuaternion(jetQuat);
@@ -457,12 +460,12 @@ export function createEffects(): EffectsSystem {
     }
 
     // Sea spray rooster tail when skimming low over the ocean
-    const altWater = jetPos.y - SEA_LEVEL;
-    if (!crashed && altWater > 1 && altWater < 65 && speed > 55 && Math.random() < dt * 65 * (1 - altWater / 65)) {
+    const altWater = jetPos.y - seaLevel;
+    if (hasWater && !crashed && altWater > 1 && altWater < 65 && speed > 55 && Math.random() < dt * 65 * (1 - altWater / 65)) {
       const side = (Math.random() - 0.5) * 18;
       spawnParticle(
         jetPos.x + side,
-        SEA_LEVEL + 0.8,
+        seaLevel + 0.8,
         jetPos.z + (Math.random() - 0.5) * 14,
         (Math.random() - 0.5) * 12,
         6 + Math.random() * 20 * (1 - altWater / 65),

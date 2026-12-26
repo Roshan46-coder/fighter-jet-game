@@ -901,3 +901,99 @@ export function createEurofighterJet(): JetRig {
     update,
   };
 }
+
+// Distinct hostile fighter jet (crimson/charcoal stealth interceptor with glowing red/amber burners)
+export function createEnemyJet(model: 'ace' | 'recon' | 'strike' | 'stealth'): THREE.Group {
+  const g = new THREE.Group();
+  const hullColor = model === 'stealth' ? 0x1e202c : model === 'recon' ? 0x2a2f38 : 0x2c2424;
+  const trimColor = model === 'stealth' ? 0xff2868 : 0xff3b2f;
+
+  const hullMat = new THREE.MeshStandardMaterial({
+    color: hullColor,
+    roughness: model === 'stealth' ? 0.35 : 0.48,
+    metalness: model === 'stealth' ? 0.72 : 0.52,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimColor,
+    emissive: trimColor,
+    emissiveIntensity: 0.9,
+    roughness: 0.35,
+    toneMapped: false,
+  });
+  const canopyMat = new THREE.MeshStandardMaterial({
+    color: 0x3b0b12,
+    emissive: 0x6b121c,
+    emissiveIntensity: 0.45,
+    roughness: 0.1,
+    metalness: 0.9,
+  });
+
+  // Fuselage + nose
+  const body = new THREE.Mesh(
+    buildLoftedFuselage(
+      [
+        { z: -7.8, rx: 0.04, ryTop: 0.04, ryBot: 0.04, yOff: 0 },
+        { z: -4.2, rx: 0.95, ryTop: 0.52, ryBot: 0.42, yOff: 0.02, sq: 0.55 },
+        { z: 1.5, rx: 1.25, ryTop: 0.62, ryBot: 0.48, yOff: 0, sq: 0.65 },
+        { z: 5.8, rx: 1.15, ryTop: 0.55, ryBot: 0.45, yOff: 0, sq: 0.65 },
+      ],
+      18,
+    ),
+    hullMat,
+  );
+  g.add(body);
+
+  // Broad diamond/stealth delta wings
+  for (const s of [-1, 1]) {
+    const w = new THREE.Mesh(
+      buildAirfoilPanel(
+        [
+          [0.85, -2.5, 6.2],
+          [3.6, 0.2, 3.6],
+          [6.1, 2.5, 1.35],
+        ],
+        0.045,
+        8,
+        s,
+      ),
+      hullMat,
+    );
+    w.position.y = -0.1;
+    g.add(w);
+
+    // Wingtip glowing crimson ID stripe for sharp visual readability against terrain/sky
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 1.85), trimMat);
+    tip.position.set(s * 6.08, -0.08, 3.15);
+    g.add(tip);
+
+    // Canted twin vertical tails (Su-57 / MiG style hostile silhouette!)
+    const vt = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.5, 2.1), hullMat);
+    vt.position.set(s * 1.15, 1.15, 4.45);
+    vt.rotation.z = s * -0.34;
+    vt.rotation.x = 0.25;
+    g.add(vt);
+
+    // Glowing twin red/orange afterburner plumes
+    const pl = new THREE.Mesh(
+      new THREE.ConeGeometry(0.36, 4.8, 10),
+      new THREE.MeshBasicMaterial({
+        color: model === 'stealth' ? 0xff4288 : 0xff6222,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    pl.rotation.x = Math.PI / 2;
+    pl.position.set(s * 0.58, 0, 8.2);
+    g.add(pl);
+  }
+
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 8), canopyMat);
+  canopy.scale.set(0.95, 0.72, 2.9);
+  canopy.position.set(0, 0.58, -3.5);
+  g.add(canopy);
+
+  return g;
+}

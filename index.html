@@ -1,7 +1,45 @@
-<!doctype html><meta charset="utf-8"><title>Fleet Range — Eurofighter Typhoon</title>
+<!doctype html>
+<meta charset="utf-8">
+<title>Fleet Range — Tactical Theater Operations</title>
 <style>
-  html,body{margin:0;padding:0;overflow:hidden;background:#000;user-select:none}
-  canvas{display:block;width:100vw;height:100vh}
-  #hud{position:fixed;left:14px;top:14px;color:#7dffb0;font:600 12px/1.45 "Consolas","JetBrains Mono",monospace;white-space:pre;text-shadow:0 1px 4px rgba(0,0,0,0.85),0 0 8px rgba(0,0,0,0.55);pointer-events:none;letter-spacing:0.03em}
+  html,body{margin:0;padding:0;overflow:hidden;background:#000;user-select:none;font-family:"Consolas","JetBrains Mono",monospace}
+  canvas#gl{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;left:14px;top:14px;color:#7dffb0;font:600 12px/1.45 "Consolas","JetBrains Mono",monospace;white-space:pre;text-shadow:0 1px 4px rgba(0,0,0,0.9);pointer-events:none;z-index:10}
+  #missions{position:fixed;left:50%;top:12px;transform:translateX(-50%);display:flex;gap:6px;z-index:20}
+  .mbtn{background:rgba(10,18,28,0.72);border:1px solid rgba(110,200,255,0.35);color:#c8e8ff;padding:5px 10px;font:700 11px "Consolas",monospace;cursor:pointer;letter-spacing:0.05em;backdrop-filter:blur(6px);transition:all .15s}
+  .mbtn:hover{border-color:#68e0ff;color:#fff}
+  .mbtn.active{background:rgba(28,125,180,0.48);border-color:#48dcff;color:#fff;box-shadow:0 0 12px rgba(60,215,255,0.38)}
+  #objbox{position:fixed;right:14px;top:14px;width:270px;background:rgba(8,14,22,0.68);border:1px solid rgba(90,190,255,0.32);padding:9px 11px;color:#dcefff;font:600 11px/1.4 "Consolas",monospace;backdrop-filter:blur(6px);pointer-events:none;z-index:10}
+  #objbox .title{font-weight:700;letter-spacing:.08em;color:#48dcff;margin-bottom:4px;display:flex;justify-content:space-between}
+  #objbox .item{margin-top:4px;opacity:0.86;font-size:10.5px}
+  #objbox .item.done{color:#5aff9d;text-decoration:line-through;opacity:0.75}
+  #radarWrap{position:fixed;right:14px;bottom:14px;width:244px;height:244px;background:rgba(6,12,20,0.85);box-shadow:0 0 22px rgba(0,0,0,0.75);z-index:15;cursor:pointer;transition:transform .2s ease}
+  #radarWrap.expanded{right:50%;bottom:50%;transform:translate(50%,50%) scale(2.05)}
+  #radarWrap canvas{width:100%;height:100%;display:block}
+  #radarTag{position:absolute;left:6px;top:4px;font:700 9px "Consolas",monospace;color:#8be8ff;text-shadow:0 1px 3px #000;pointer-events:none;letter-spacing:.08em}
+  #reticle{position:fixed;pointer-events:none;z-index:12;transform:translate(-50%,-50%);display:none}
+  #reticle .box{width:46px;height:46px;border:2px solid #ff4238;box-shadow:0 0 10px rgba(255,66,56,0.65);position:relative}
+  #reticle .lbl{position:absolute;left:52px;top:2px;white-space:nowrap;font:700 10px "Consolas",monospace;color:#ff8f88;text-shadow:0 1px 3px #000}
+  #reticle .hp{width:46px;height:4px;background:rgba(0,0,0,0.7);margin-top:3px}
+  #reticle .hp > div{height:100%;background:#ff4838}
+  #warn{position:fixed;left:50%;top:62px;transform:translateX(-50%);font:700 13px "Consolas",monospace;letter-spacing:0.14em;padding:4px 14px;border:1px solid transparent;z-index:14;pointer-events:none;display:none}
+  #warn.lock{display:block;color:#ffbe55;background:rgba(120,65,0,0.55);border-color:#ffaa33}
+  #warn.sam{display:block;color:#fff;background:rgba(185,20,20,0.72);border-color:#ff4433;animation:blink .35s infinite alternate}
+  #warn.mask{display:block;color:#5effa8;background:rgba(10,80,45,0.55);border-color:#38e88c}
+  @keyframes blink{from{opacity:.65}to{opacity:1}}
+  #outcome{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);background:rgba(8,14,22,0.88);border:2px solid #48dcff;padding:18px 28px;color:#fff;text-align:center;z-index:30;display:none;backdrop-filter:blur(8px)}
+  #outcome h2{margin:0 0 6px;font-size:20px;letter-spacing:.12em}
+  #outcome p{margin:0 0 12px;font-size:12px;color:#b8d8ee}
+  #outcome button{background:#1885c4;color:#fff;border:1px solid #66e2ff;padding:6px 14px;font:700 11px "Consolas",monospace;cursor:pointer;margin:0 4px}
+  #brief{position:fixed;left:14px;bottom:14px;max-width:390px;background:rgba(8,14,22,0.7);border:1px solid rgba(90,190,255,0.28);padding:8px 11px;color:#bdd8eb;font:500 10.5px/1.4 "Consolas",monospace;pointer-events:none;z-index:10}
+  #brief b{color:#7de6ff}
 </style>
-<div id="hud"></div><script type="module" src="/src/main.ts"></script>
+<div id="missions"></div>
+<div id="hud"></div>
+<div id="objbox"></div>
+<div id="warn"></div>
+<div id="reticle"><div class="box"></div><div class="hp"><div></div></div><div class="lbl"></div></div>
+<div id="radarWrap" title="Click or press [M] to expand Tactical Map"><span id="radarTag"></span><canvas id="radar" width="320" height="320"></canvas></div>
+<div id="brief"></div>
+<div id="outcome"><h2></h2><p></p><div><button id="btnRetry">RETRY [R]</button><button id="btnNext">NEXT MISSION</button></div></div>
+<script type="module" src="/src/main.ts"></script>
