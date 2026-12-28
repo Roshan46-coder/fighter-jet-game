@@ -10,13 +10,13 @@ export interface Input { pitch: number; roll: number; yaw: number; override: boo
 export interface State {
   pos: Vector3; vel: Vector3; quat: Quaternion; rates: Vector3;
   fuel: number; throttle: number; thrust: number; gear: boolean; crashed: boolean;
-  alpha: number; g: number; mach: number;
+  landed: boolean; alpha: number; g: number; mach: number;
 }
 export function createState(alt: number, speed: number): State {
   return {
     pos: new Vector3(0, alt, 0), vel: new Vector3(0, 0, -speed), quat: new Quaternion(), rates: new Vector3(),
     fuel: TUNE.fuel, throttle: speed ? 0.9 : 0, thrust: speed ? TUNE.thrustMil : 0,
-    gear: speed === 0, crashed: false, alpha: 0, g: 1, mach: 0,
+    gear: speed === 0, crashed: false, landed: speed === 0, alpha: 0, g: 1, mach: 0,
   };
 }
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -40,7 +40,7 @@ const inv = new Quaternion(), dq = new Quaternion();
 const vb = new Vector3(), lift = new Vector3(), force = new Vector3(), tmp = new Vector3(), up = new Vector3();
 
 export function step(s: State, inp: Input): void {
-  if (s.crashed) return;
+  if (s.crashed || s.landed) return;
   const rho = 1.225 * Math.exp(-s.pos.y / 8500);
   const V = s.vel.length();
   const q = 0.5 * rho * V * V;

@@ -83,7 +83,7 @@ function makeTex(canvas: HTMLCanvasElement, srgb: boolean, repeatX = 1, repeatY 
   return tex;
 }
 
-// NATO Air Superiority Grey Typhoon airframe panels + rivets + weathering
+// Matte low-observable grey airframe panels, fasteners, and weathering
 export function createAircraftPBR(): PBRSet {
   const size = 512;
   const colC = document.createElement('canvas');
@@ -95,7 +95,7 @@ export function createAircraftPBR(): PBRSet {
   const rgh = rghC.getContext('2d')!;
   const met = metC.getContext('2d')!;
 
-  col.fillStyle = '#9aa3ac';
+  col.fillStyle = '#737d88';
   col.fillRect(0, 0, size, size);
   rgh.fillStyle = '#757575';
   rgh.fillRect(0, 0, size, size);
@@ -113,8 +113,8 @@ export function createAircraftPBR(): PBRSet {
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const h = hash2(c, r, 11);
-      const tone = Math.round(145 + (h - 0.5) * 18);
-      const blue = Math.round(tone + 11);
+      const tone = Math.round(105 + (h - 0.5) * 24);
+      const blue = Math.round(tone + 9);
       const green = Math.round(tone + 4);
       col.fillStyle = `rgb(${tone},${green},${blue})`;
       col.fillRect(c * pw + 1, r * ph + 1, pw - 2, ph - 2);

@@ -33,7 +33,7 @@ export interface JetRig {
   ) => void;
 }
 
-// Lofted fuselage helper using elliptical cross-sections matching Eurofighter Typhoon profile
+// Lofted fuselage helper using elliptical cross-sections for a modern multirole fighter
 function buildLoftedFuselage(
   stations: Array<{ z: number; rx: number; ryTop: number; ryBot: number; yOff: number; sq?: number }>,
   radialSegs = 24,
@@ -200,8 +200,8 @@ export function createEurofighterJet(): JetRig {
     normalScale: new THREE.Vector2(0.55, 0.55),
     roughnessMap: airPBR.roughnessMap,
     metalnessMap: airPBR.metalnessMap,
-    roughness: 0.78,
-    metalness: 0.42,
+    roughness: 0.86,
+    metalness: 0.2,
     side: THREE.DoubleSide,
   });
 
@@ -214,7 +214,7 @@ export function createEurofighterJet(): JetRig {
   });
 
   const radomeMat = new THREE.MeshStandardMaterial({
-    color: 0x6f7781,
+    color: 0x535c67,
     roughness: 0.42,
     metalness: 0.12,
   });
@@ -243,7 +243,7 @@ export function createEurofighterJet(): JetRig {
     emissiveIntensity: 0.18,
   });
 
-  // 1. LOFTED FUSELAGE — Eurofighter Typhoon proportions (length ~15.9m, nose at z=-8.3, nozzles at z=+6.9)
+  // 1. LOFTED FUSELAGE — fighter proportions (nose at z=-8.3, nozzles at z=+6.9)
   const fuselage = new THREE.Mesh(
     buildLoftedFuselage([
       { z: -6.55, rx: 0.46, ryTop: 0.43, ryBot: 0.41, yOff: -0.02 },
@@ -363,6 +363,52 @@ export function createEurofighterJet(): JetRig {
   hudGlass.position.set(0, 0.96, -4.68);
   hudGlass.rotation.x = -0.45;
   group.add(hudGlass);
+
+  // Multi-function displays and switches add cockpit detail visible in cockpit view.
+  const cockpitPanel = new THREE.Mesh(
+    new THREE.BoxGeometry(0.94, 0.15, 0.2),
+    new THREE.MeshStandardMaterial({ color: 0x252c34, roughness: 0.78, metalness: 0.25 }),
+  );
+  cockpitPanel.position.set(0, 0.54, -4.72);
+  cockpitPanel.rotation.x = -0.12;
+  group.add(cockpitPanel);
+
+  const displayCanvas = document.createElement('canvas');
+  displayCanvas.width = 128;
+  displayCanvas.height = 96;
+  const display = displayCanvas.getContext('2d')!;
+  display.fillStyle = '#06120f';
+  display.fillRect(0, 0, 128, 96);
+  display.strokeStyle = '#37c98b';
+  display.lineWidth = 2;
+  display.strokeRect(5, 5, 118, 86);
+  display.beginPath();
+  display.moveTo(12, 72);
+  display.lineTo(34, 55);
+  display.lineTo(49, 61);
+  display.lineTo(76, 26);
+  display.lineTo(113, 39);
+  display.stroke();
+  display.strokeRect(12, 12, 29, 16);
+  display.strokeRect(48, 12, 28, 16);
+  display.strokeRect(84, 12, 30, 16);
+  display.fillStyle = '#85efb6';
+  display.font = '9px monospace';
+  display.fillText('NAV  04', 14, 23);
+  const displayTexture = new THREE.CanvasTexture(displayCanvas);
+  displayTexture.colorSpace = THREE.SRGBColorSpace;
+  const displayMat = new THREE.MeshBasicMaterial({ map: displayTexture, toneMapped: false });
+  for (const x of [-0.29, 0, 0.29]) {
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.23, 0.16), displayMat);
+    screen.position.set(x, 0.66, -4.84);
+    group.add(screen);
+  }
+  const switchMat = new THREE.MeshStandardMaterial({ color: 0x9ca6ad, roughness: 0.48, metalness: 0.55 });
+  for (const x of [-0.34, -0.17, 0, 0.17, 0.34]) {
+    const button = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.035, 0.035), switchMat);
+    button.position.set(x, 0.48, -4.83);
+    group.add(button);
+  }
 
   // 3. TWIN RECTANGULAR UNDER-FUSELAGE CHIN SPLITTER INTAKE (iconic Typhoon face!)
   const intakeOuter = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.68, 3.8), skinMat);
@@ -491,6 +537,38 @@ export function createEurofighterJet(): JetRig {
   fin.rotation.z = Math.PI / 2;
   fin.position.set(0, 0.56, 0);
   group.add(fin);
+
+  // Low-visibility squadron markings on both sides of the tail.
+  const markingCanvas = document.createElement('canvas');
+  markingCanvas.width = 192;
+  markingCanvas.height = 256;
+  const marking = markingCanvas.getContext('2d')!;
+  marking.strokeStyle = '#b2bdc7';
+  marking.lineWidth = 7;
+  marking.beginPath();
+  marking.moveTo(28, 226);
+  marking.lineTo(142, 32);
+  marking.lineTo(165, 32);
+  marking.stroke();
+  marking.fillStyle = '#b2bdc7';
+  marking.font = 'bold 34px monospace';
+  marking.fillText('FR-07', 24, 182);
+  marking.font = 'bold 15px monospace';
+  marking.fillText('FLEET RANGE', 24, 207);
+  const markingTexture = new THREE.CanvasTexture(markingCanvas);
+  markingTexture.colorSpace = THREE.SRGBColorSpace;
+  const markingMat = new THREE.MeshBasicMaterial({
+    map: markingTexture,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  for (const side of [-1, 1]) {
+    const decal = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 1.12), markingMat);
+    decal.position.set(side * 0.075, 2.82, 5.34);
+    decal.rotation.y = side * Math.PI / 2;
+    group.add(decal);
+  }
 
   // Leading-edge cooling scoop bullet fairing at base of vertical tail (seen in side & rear views)
   const finBaseFairing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 2.3), skinMat);
@@ -996,4 +1074,25 @@ export function createEnemyJet(model: 'ace' | 'recon' | 'strike' | 'stealth'): T
   g.add(canopy);
 
   return g;
+}
+
+export function createWingmanJet(): THREE.Group {
+  const jet = createEnemyJet('recon');
+  jet.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    for (const material of materials) {
+      if (!(material instanceof THREE.MeshStandardMaterial)) continue;
+      if (material.color.getHex() === 0xff3b2f) {
+        material.color.setHex(0x54d8ff);
+        material.emissive.setHex(0x12506b);
+      } else if (material.color.getHex() === 0x2a2f38) {
+        material.color.setHex(0x526576);
+      } else if (material.color.getHex() === 0x3b0b12) {
+        material.color.setHex(0x142a36);
+        material.emissive.setHex(0x07141d);
+      }
+    }
+  });
+  return jet;
 }

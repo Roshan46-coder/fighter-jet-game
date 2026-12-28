@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createDetailNormalMap, createGlowTexture, createRunwayPBR } from './textures';
-import type { MapId, MissionDef } from './missions';
+import { HOME_BASE, type MapId, type MissionDef } from './missions';
 
 export const TERRAIN_SIZE = 14000;
 export const TERRAIN_RES = 225;
@@ -287,6 +287,125 @@ function generateHeightmap(mapId: MapId): { height: Float32Array; flow: Float32A
   return { height, flow };
 }
 
+function flattenHomeBase(height: Float32Array): void {
+  const n = TERRAIN_RES;
+  for (let gz = 0; gz < n; gz++) {
+    const wz = (gz / (n - 1) - 0.5) * TERRAIN_SIZE;
+    for (let gx = 0; gx < n; gx++) {
+      const wx = (gx / (n - 1) - 0.5) * TERRAIN_SIZE;
+      const edge = Math.max(
+        Math.abs(wx - HOME_BASE.x) / (HOME_BASE.runwayWidth * 4),
+        Math.abs(wz - HOME_BASE.z) / (HOME_BASE.runwayLength * 0.9),
+      );
+      const blend = 1 - smoothstep(0.72, 1.3, edge);
+      if (blend > 0) {
+        const i = gz * n + gx;
+        height[i] = THREE.MathUtils.lerp(height[i], HOME_BASE.elevation, blend);
+      }
+    }
+  }
+}
+
+function buildHomeBase(group: THREE.Group, footprints: FootprintRect[]): void {
+  const runwayPBR = createRunwayPBR();
+  const runwayMat = new THREE.MeshStandardMaterial({
+    map: runwayPBR.map,
+    normalMap: runwayPBR.normalMap,
+    roughnessMap: runwayPBR.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.04,
+  });
+  const base = new THREE.Group();
+  base.position.set(HOME_BASE.x, HOME_BASE.elevation + 0.3, HOME_BASE.z);
+  base.rotation.y = HOME_BASE.headingDeg * Math.PI / 180;
+
+  const shoulder = new THREE.Mesh(
+    new THREE.BoxGeometry(HOME_BASE.runwayWidth + 26, 0.5, HOME_BASE.runwayLength + 36),
+    new THREE.MeshStandardMaterial({ color: 0x30363c, roughness: 0.95 }),
+  );
+  shoulder.position.y = -0.3;
+  const runway = new THREE.Mesh(
+    new THREE.PlaneGeometry(HOME_BASE.runwayWidth, HOME_BASE.runwayLength),
+    runwayMat,
+  );
+  runway.rotation.x = -Math.PI / 2;
+  base.add(shoulder, runway);
+
+  const hangarMat = new THREE.MeshStandardMaterial({ color: 0x68737c, roughness: 0.82, metalness: 0.18 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x3e4c59, roughness: 0.75 });
+  for (const side of [-1, 1]) {
+    const hangar = new THREE.Mesh(new THREE.BoxGeometry(72, 24, 84), hangarMat);
+    hangar.position.set(side * 115, 12, -180);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(78, 4, 90), roofMat);
+    roof.position.set(side * 115, 26, -180);
+    base.add(hangar, roof);
+  }
+
+  const tower = new THREE.Mesh(new THREE.BoxGeometry(16, 38, 16), hangarMat);
+  tower.position.set(-112, 19, 110);
+  const towerCab = new THREE.Mesh(
+    new THREE.BoxGeometry(22, 10, 22),
+    new THREE.MeshStandardMaterial({ color: 0x1e3547, emissive: 0x145276, emissiveIntensity: 0.8 }),
+  );
+  towerCab.position.set(-112, 43, 110);
+  base.add(tower, towerCab);
+
+  const lightMat = new THREE.MeshBasicMaterial({ color: 0x76dfff, toneMapped: false });
+  for (const side of [-1, 1]) {
+    for (let z = -600; z <= 600; z += 120) {
+      const light = new THREE.Mesh(new THREE.SphereGeometry(2.2, 8, 6), lightMat);
+      light.position.set(side * (HOME_BASE.runwayWidth * 0.58), 1.6, z);
+      base.add(light);
+    }
+  }
+
+  group.add(base);
+  footprints.push({
+    x: HOME_BASE.x,
+    z: HOME_BASE.z,
+    w: 230,
+    d: HOME_BASE.runwayLength,
+    h: 48,
+    color: '#58cfff',
+  });
+}
+
+function buildEnemyBase(
+  group: THREE.Group,
+  mission: MissionDef,
+  sampleHeight: (x: number, z: number) => number,
+  footprints: FootprintRect[],
+): void {
+  const { x, z } = mission.enemyBase;
+  const y = Math.max(mission.seaLevel + 2, sampleHeight(x, z));
+  const base = new THREE.Group();
+  base.position.set(x, y, z);
+  const concrete = new THREE.MeshStandardMaterial({ color: 0x504d49, roughness: 0.94 });
+  const hangarMat = new THREE.MeshStandardMaterial({ color: 0x77716b, roughness: 0.82 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x352f2d, roughness: 0.72 });
+  const runway = new THREE.Mesh(new THREE.BoxGeometry(60, 1, 680), concrete);
+  runway.position.y = 0.5;
+  base.add(runway);
+
+  for (const side of [-1, 1]) {
+    const hangar = new THREE.Mesh(new THREE.BoxGeometry(58, 18, 54), hangarMat);
+    hangar.position.set(side * 68, 9, -80);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(64, 4, 60), roofMat);
+    roof.position.set(side * 68, 20, -80);
+    base.add(hangar, roof);
+  }
+  const tower = new THREE.Mesh(new THREE.BoxGeometry(14, 28, 14), hangarMat);
+  tower.position.set(105, 14, 190);
+  const beacon = new THREE.Mesh(
+    new THREE.SphereGeometry(5, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xff4433, toneMapped: false }),
+  );
+  beacon.position.set(105, 31, 190);
+  base.add(tower, beacon);
+  group.add(base);
+  footprints.push({ x, z, w: 220, d: 720, h: 32, color: '#ff594a' });
+}
+
 // Build detailed Aircraft Carrier Strike Group (CSG-7) for Operation Azure
 function buildCarrierGroup(group: THREE.Group, footprints: FootprintRect[]): void {
   const hullMat = new THREE.MeshStandardMaterial({ color: 0x454e59, roughness: 0.65, metalness: 0.45 });
@@ -503,6 +622,7 @@ function buildNeonCity(group: THREE.Group, footprints: FootprintRect[], sampleH:
 export function createTerrain(mission: MissionDef): TerrainData {
   const group = new THREE.Group();
   const { height, flow } = generateHeightmap(mission.id);
+  flattenHomeBase(height);
   const n = TERRAIN_RES;
   const footprints: FootprintRect[] = [];
 
@@ -650,6 +770,13 @@ export function createTerrain(mission: MissionDef): TerrainData {
       height[i + n + 1] * fx * fz
     );
   };
+
+  buildHomeBase(group, footprints);
+  if (mission.id !== 'dune') {
+    buildEnemyBase(group, mission, sampleHeight, footprints);
+  } else {
+    footprints.push({ x: mission.enemyBase.x, z: mission.enemyBase.z, w: 100, d: 1900, h: 35, color: '#ff594a' });
+  }
 
   let radarDish: THREE.Object3D | null = null;
   let towerBeaconGlow: THREE.Sprite | null = null;

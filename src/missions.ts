@@ -4,6 +4,21 @@ export type MapId = 'canyon' | 'azure' | 'dune' | 'skyline';
 
 export type DefenseKind = 'sam' | 'aaa' | 'radar' | 'destroyer' | 'ciws';
 
+export const HOME_BASE = {
+  x: -3900,
+  z: 3800,
+  headingDeg: 0,
+  elevation: 24,
+  runwayLength: 1300,
+  runwayWidth: 88,
+};
+
+export interface BaseDef {
+  x: number;
+  z: number;
+  label: string;
+}
+
 export interface DefenseDef {
   id: string;
   label: string;
@@ -23,8 +38,6 @@ export interface EnemyDef {
   model: 'ace' | 'recon' | 'strike' | 'stealth';
   hp: number;
   speed: number;
-  waypoints: Array<[number, number, number]>; // [x, y, z]
-  scrambleFromRunway?: boolean;
 }
 
 export interface MissionDef {
@@ -55,7 +68,7 @@ export interface MissionDef {
   waterShallow: number;
   waterDeep: number;
   spawn: { x: number; y: number; z: number; headingDeg: number; speed: number; gear: boolean };
-  escapeZ: number; // northern boundary where fleeing enemies escape
+  enemyBase: BaseDef;
   defenses: DefenseDef[];
   enemies: EnemyDef[];
   objectives: [string, string, string];
@@ -92,8 +105,8 @@ export const MISSIONS: MissionDef[] = [
     hasWater: true,
     waterShallow: 0x1e4a56,
     waterDeep: 0x102833,
+    enemyBase: { x: 1450, z: -1350, label: 'IRON RIDGE OUTPOST' },
     spawn: { x: -450, y: 260, z: 3400, headingDeg: 0, speed: 205, gear: false },
-    escapeZ: -4600,
     defenses: [
       { id: 'sam-1', label: 'SAM-1', kind: 'sam', x: -1350, z: 850, range: 1750, fireInterval: 7.5 },
       { id: 'sam-2', label: 'SAM-2', kind: 'sam', x: 1450, z: -1350, range: 1750, fireInterval: 7.5 },
@@ -107,13 +120,6 @@ export const MISSIONS: MissionDef[] = [
         model: 'ace',
         hp: 100,
         speed: 145,
-        waypoints: [
-          [-260, 220, 1700],
-          [320, 210, 450],
-          [-280, 240, -1050],
-          [260, 260, -2450],
-          [0, 320, -4900],
-        ],
       },
       {
         id: 'ace-2',
@@ -121,23 +127,16 @@ export const MISSIONS: MissionDef[] = [
         model: 'ace',
         hp: 100,
         speed: 140,
-        waypoints: [
-          [-60, 260, 1950],
-          [480, 230, 720],
-          [-120, 260, -820],
-          [410, 280, -2200],
-          [140, 340, -4900],
-        ],
       },
     ],
     objectives: [
       'Stay below ridge height (< 400m) to mask from SAM locks',
       'Evade or neutralize ridge AAA turrets guarding canyon exits',
-      'Intercept both Red Ace fighters before the northern pass',
+      'Clear all hostiles, then capture Iron Ridge Outpost',
     ],
     maskHint: 'RIDGE MASK < 400m',
     briefing:
-      'Steep mountain ridges and narrow winding canyon corridors provide natural radar masking. Pursue two fleeing Red Ace interceptors along the ravine floor before they clear the northern pass.',
+      'Steep mountain ridges and narrow winding canyon corridors provide natural radar masking. Enemy Red Aces patrol Iron Ridge Outpost; clear its air defenses and capture the base.',
     threatLevel: 'HIGH',
   },
 
@@ -168,8 +167,8 @@ export const MISSIONS: MissionDef[] = [
     hasWater: true,
     waterShallow: 0x0b7a80,
     waterDeep: 0x05284c,
+    enemyBase: { x: 2550, z: -2100, label: 'ISLAND FORTRESS' },
     spawn: { x: -1650, y: 120, z: 3250, headingDeg: -34, speed: 210, gear: false },
-    escapeZ: -4900,
     defenses: [
       { id: 'sam-az1', label: 'HQ-9 WEST', kind: 'sam', x: -2450, z: 100, range: 2150, fireInterval: 7.0 },
       { id: 'sam-az2', label: 'ISLAND-02', kind: 'sam', x: 2550, z: -2100, range: 2150, fireInterval: 7.2 },
@@ -193,13 +192,6 @@ export const MISSIONS: MissionDef[] = [
         model: 'recon',
         hp: 120,
         speed: 158,
-        waypoints: [
-          [-250, 320, 1250],
-          [380, 290, -200],
-          [1100, 310, -1950],
-          [850, 350, -3700],
-          [500, 380, -5200],
-        ],
       },
       {
         id: 'recon-2',
@@ -207,23 +199,16 @@ export const MISSIONS: MissionDef[] = [
         model: 'recon',
         hp: 90,
         speed: 150,
-        waypoints: [
-          [-550, 260, 1500],
-          [150, 280, -350],
-          [750, 280, -2100],
-          [400, 340, -3900],
-          [150, 360, -5200],
-        ],
       },
     ],
     objectives: [
       'Skim low (< 160m) between overlapping island SAM rings',
       'Disable the patrolling eastern radar destroyer',
-      'Shoot down the lead recon jet before the northern umbrella',
+      'Clear all hostiles, then capture the Island Fortress',
     ],
     maskHint: 'SEA SKIM < 160m',
     briefing:
-      'Launch past CSG-7 carrier group across open water. Overlapping island SAM domes and a patrolling radar destroyer guard the archipelago channel—intercept the fleeing recon wing.',
+      'Launch past CSG-7 carrier group across open water. Enemy recon fighters defend the island fortress, protected by overlapping SAM domes and a patrolling radar destroyer.',
     threatLevel: 'CRITICAL',
   },
 
@@ -254,8 +239,8 @@ export const MISSIONS: MissionDef[] = [
     hasWater: false,
     waterShallow: 0x4a3020,
     waterDeep: 0x2c1b12,
+    enemyBase: { x: 1450, z: 900, label: 'AIRBASE KADISH' },
     spawn: { x: -2550, y: 210, z: 2550, headingDeg: -65, speed: 205, gear: false },
-    escapeZ: -4700,
     defenses: [
       { id: 'rad-1', label: 'RADAR-W', kind: 'radar', x: -1650, z: 650, range: 1750, fireInterval: 99 },
       { id: 'rad-2', label: 'RADAR-E', kind: 'radar', x: -350, z: -1550, range: 1750, fireInterval: 99 },
@@ -270,14 +255,6 @@ export const MISSIONS: MissionDef[] = [
         model: 'strike',
         hp: 105,
         speed: 142,
-        scrambleFromRunway: true,
-        waypoints: [
-          [1450, 90, 900],
-          [850, 320, -250],
-          [1200, 620, -1850],
-          [600, 950, -3400],
-          [400, 1250, -5000],
-        ],
       },
       {
         id: 'str-2',
@@ -285,24 +262,16 @@ export const MISSIONS: MissionDef[] = [
         model: 'strike',
         hp: 95,
         speed: 136,
-        scrambleFromRunway: true,
-        waypoints: [
-          [1550, 60, 1150],
-          [1250, 290, 0],
-          [1650, 560, -1600],
-          [950, 880, -3200],
-          [700, 1200, -5000],
-        ],
       },
     ],
     objectives: [
       'Blind western mobile radar domes using mesa cover',
       'Intercept scrambling strike fighters below cruising altitude',
-      'Destroy perimeter AAA batteries guarding Airbase Kadish',
+      'Clear all hostiles, then capture Airbase Kadish',
     ],
     maskHint: 'MESA COVER',
     briefing:
-      'An enemy strike squadron is scrambling from the hidden desert runway at Airbase Kadish. Mask behind the western sandstone mesas, catch the bandits climbing out, and silence perimeter AAA.',
+      'Enemy strike fighters defend Airbase Kadish while radar and AAA cover the desert approaches. Use mesa cover, defeat the defenders, and capture the airbase.',
     threatLevel: 'HIGH',
   },
 
@@ -333,8 +302,8 @@ export const MISSIONS: MissionDef[] = [
     hasWater: true,
     waterShallow: 0x0e2a4a,
     waterDeep: 0x040a18,
+    enemyBase: { x: 350, z: -250, label: 'METROPLEX COMMAND' },
     spawn: { x: -1750, y: 270, z: 2650, headingDeg: -38, speed: 200, gear: false },
-    escapeZ: -4900,
     defenses: [
       { id: 'sam-n1', label: 'NEST-01', kind: 'sam', x: 350, z: -250, range: 1550, fireInterval: 7.4, yOffset: 245 },
       { id: 'sam-n2', label: 'NEST-02', kind: 'sam', x: -850, z: -1350, range: 1550, fireInterval: 7.6, yOffset: 265 },
@@ -348,24 +317,16 @@ export const MISSIONS: MissionDef[] = [
         model: 'stealth',
         hp: 160,
         speed: 155,
-        waypoints: [
-          [-620, 210, 1250],
-          [-80, 195, 250],
-          [620, 185, -800],
-          [1250, 175, -1950],
-          [2350, 160, -2950],
-          [2950, 180, -4950],
-        ],
       },
     ],
     objectives: [
       'Hold lock on the stealth prototype weaving downtown',
       'Evade rooftop SAM rings with flares [F] & harbor dives',
-      'Force the engagement over open water to neutralize',
+      'Clear all hostiles, then capture Metroplex Command',
     ],
     maskHint: 'URBAN COVER / FLARE [F]',
     briefing:
-      'A hostile stealth prototype is darting through the illuminated skyscrapers of Metroplex at night. Stay sharp through rooftop SAM domes, flare incoming missiles, and finish the target over the bay.',
+      'A hostile stealth prototype patrols Metroplex Command under rooftop SAM cover. Evade the urban defenses, defeat the defenders, and capture the command base.',
     threatLevel: 'CRITICAL',
   },
 ];

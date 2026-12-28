@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { DefenseKind, MissionDef } from './missions';
-import { createEnemyJet } from './jet';
+import { HOME_BASE, type DefenseKind, type MissionDef } from './missions';
+import { createEnemyJet, createWingmanJet } from './jet';
 import { createGlowTexture } from './textures';
 
 export interface LiveDefense {
@@ -35,8 +35,16 @@ export interface LiveEnemy {
   wpIndex: number;
   waypoints: Array<[number, number, number]>;
   alive: boolean;
-  escaped: boolean;
+  attackCooldown: number;
   trail: Array<[number, number]>;
+}
+
+export interface LiveWingman {
+  id: string;
+  mesh: THREE.Group;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  cooldown: number;
 }
 
 interface Projectile {
@@ -73,7 +81,6 @@ interface Explosion {
 export interface CombatSnapshot {
   enemiesAlive: number;
   enemiesTotal: number;
-  enemiesEscaped: number;
   defensesDestroyed: number;
   defensesTotal: number;
   lockWarning: boolean;
@@ -86,7 +93,10 @@ export interface CombatSnapshot {
   lockedTargetId: string | null;
   lockedTargetScreen: { x: number; y: number; dist: number; hpPct: number; label: string; isEnemy: boolean } | null;
   objectivesDone: [boolean, boolean, boolean];
-  outcome: 'PLAYING' | 'VICTORY' | 'ESCAPED' | 'DESTROYED';
+  outcome: 'PLAYING' | 'VICTORY' | 'DESTROYED';
+  baseCaptureProgress: number;
+  baseCaptured: boolean;
+  wingmenAlive: number;
   playerTrail: Array<[number, number]>;
 }
 
@@ -94,10 +104,12 @@ export interface CombatSystem {
   group: THREE.Group;
   defenses: LiveDefense[];
   enemies: LiveEnemy[];
+  wingmen: LiveWingman[];
   flaresActive: number;
   fireGun: (muzzlePos: THREE.Vector3, dir: THREE.Vector3) => void;
   fireMissile: (launchPos: THREE.Vector3, dir: THREE.Vector3) => void;
   deployFlare: (pos: THREE.Vector3, vel: THREE.Vector3) => void;
+  rearm: () => void;
   update: (
     dt: number,
     time: number,
@@ -231,10 +243,25 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
     };
   });
 
-  // Build fleeing enemy fighter jets
-  const enemies: LiveEnemy[] = mission.enemies.map((e) => {
+  // Fighters patrol the enemy base and engage attackers.
+  const patrolCenterY = Math.max(
+    mission.seaLevel + 230,
+    sampleHeight(mission.enemyBase.x, mission.enemyBase.z) + 320,
+  );
+  const enemies: LiveEnemy[] = mission.enemies.map((e, i) => {
+    const radius = 480 + i * 220;
+    const phase = i * Math.PI;
+    const waypoints: Array<[number, number, number]> = [];
+    for (let point = 0; point < 4; point++) {
+      const angle = phase + point * Math.PI / 2;
+      waypoints.push([
+        mission.enemyBase.x + Math.cos(angle) * radius,
+        patrolCenterY + Math.sin(angle * 2) * 65,
+        mission.enemyBase.z + Math.sin(angle) * radius,
+      ]);
+    }
     const mesh = createEnemyJet(e.model);
-    const [sx, sy, sz] = e.waypoints[0];
+    const [sx, sy, sz] = waypoints[0];
     mesh.position.set(sx, sy, sz);
     group.add(mesh);
     return {
@@ -247,11 +274,23 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       hp: e.hp,
       maxHp: e.hp,
       speed: e.speed,
-      wpIndex: Math.min(1, e.waypoints.length - 1),
-      waypoints: e.waypoints,
+      wpIndex: 1,
+      waypoints,
       alive: true,
-      escaped: false,
+      attackCooldown: 2 + Math.random() * 4,
       trail: [],
+    };
+  });
+
+  const wingmen: LiveWingman[] = [-1, 1].map((side, i) => {
+    const mesh = createWingmanJet();
+    group.add(mesh);
+    return {
+      id: `WING-${i + 1}`,
+      mesh,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      cooldown: 0.8 + i * 0.45,
     };
   });
 
@@ -269,6 +308,15 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
   let gunCooldown = 0;
   let missileCooldown = 0;
   let maskedSeconds = 0;
+  let baseCaptureProgress = 0;
+  let baseCaptured = false;
+
+  const rearm = () => {
+    playerHp = 100;
+    ammo = 480;
+    missiles = 6;
+    flareCount = 12;
+  };
 
   const spawnExplosion = (pos: THREE.Vector3, maxScale: number, color = 0xff7722) => {
     const mesh = new THREE.Mesh(
@@ -451,18 +499,15 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       }
     }
 
-    // Update enemies chasing through mission waypoints
+    // Keep enemy fighters on a looping patrol around their base.
     let enemiesAlive = 0;
-    let enemiesEscaped = 0;
     for (const e of enemies) {
       if (!e.alive) continue;
       enemiesAlive++;
       const [wx, wy, wz] = e.waypoints[e.wpIndex];
       toTarget.set(wx - e.pos.x, wy - e.pos.y, wz - e.pos.z);
       const d = toTarget.length();
-      if (d < 220 && e.wpIndex < e.waypoints.length - 1) {
-        e.wpIndex++;
-      }
+      if (d < 220) e.wpIndex = (e.wpIndex + 1) % e.waypoints.length;
       desiredDir.copy(toTarget).normalize();
       e.vel.lerp(desiredDir.multiplyScalar(e.speed), Math.min(1, dt * 1.45));
       e.pos.addScaledVector(e.vel, dt);
@@ -480,11 +525,100 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
         if (e.trail.length > 48) e.trail.shift();
       }
 
-      if (e.pos.z < mission.escapeZ) {
-        e.escaped = true;
-        enemiesEscaped++;
+      e.attackCooldown -= dt;
+      const playerDistance = e.pos.distanceTo(playerPos);
+      if (!crashed && e.attackCooldown <= 0 && playerDistance > 300 && playerDistance < 1650) {
+        const launchPos = e.pos.clone().add(new THREE.Vector3(0, 0, -6).applyQuaternion(e.quat));
+        const aim = playerPos.clone().sub(launchPos).normalize();
+        const mesh = new THREE.Mesh(
+          missileGeo,
+          new THREE.MeshBasicMaterial({ color: 0xff3d48, toneMapped: false }),
+        );
+        mesh.position.copy(launchPos);
+        mesh.lookAt(launchPos.clone().add(aim));
+        group.add(mesh);
+        projectiles.push({
+          mesh,
+          pos: launchPos,
+          vel: aim.multiplyScalar(245),
+          friendly: false,
+          isMissile: true,
+          target: playerPos,
+          targetEnemy: null,
+          targetDefense: null,
+          age: 0,
+          life: 7,
+          damage: 22,
+          alive: true,
+        });
+        e.attackCooldown = 8 + Math.random() * 3;
       }
     }
+
+    // Keep two friendly jets in formation and let them engage nearby hostiles.
+    const homeDistance = Math.hypot(playerPos.x - HOME_BASE.x, playerPos.z - HOME_BASE.z);
+    wingmen.forEach((wingman, i) => {
+      const offset = new THREE.Vector3((i === 0 ? -1 : 1) * 58, 12, 82).applyQuaternion(playerQuat);
+      const formationPos = playerPos.clone().add(offset);
+      wingman.pos.lerp(formationPos, Math.min(1, dt * 1.8));
+      wingman.vel.copy(playerVel);
+      wingman.mesh.position.copy(wingman.pos);
+      if (playerVel.lengthSq() > 1) {
+        lookMat.lookAt(wingman.pos, wingman.pos.clone().add(playerVel), tmpUp);
+        wingman.mesh.quaternion.setFromRotationMatrix(lookMat);
+      }
+
+      wingman.cooldown = Math.max(0, wingman.cooldown - dt);
+      if (baseCaptured || homeDistance < 220 || wingman.cooldown > 0) return;
+
+      let target: LiveEnemy | LiveDefense | null = null;
+      let targetDistance = 1800;
+      for (const enemy of enemies) {
+        if (!enemy.alive) continue;
+        const distance = enemy.pos.distanceTo(wingman.pos);
+        if (distance < targetDistance) {
+          target = enemy;
+          targetDistance = distance;
+        }
+      }
+      for (const defense of defenses) {
+        if (!defense.alive) continue;
+        const distance = defense.pos.distanceTo(wingman.pos);
+        if (distance < targetDistance) {
+          target = defense;
+          targetDistance = distance;
+        }
+      }
+      if (!target) return;
+
+      const origin = wingman.pos.clone().add(new THREE.Vector3(0, 0, -8).applyQuaternion(wingman.mesh.quaternion));
+      const leadTime = targetDistance / 820;
+      const aimPoint = target.pos.clone();
+      if ('vel' in target) aimPoint.addScaledVector(target.vel, leadTime);
+      const aim = aimPoint.sub(origin).normalize();
+      const tracer = new THREE.Mesh(
+        tracerGeo,
+        new THREE.MeshBasicMaterial({ color: 0x62dfff, toneMapped: false }),
+      );
+      tracer.position.copy(origin);
+      tracer.lookAt(origin.clone().add(aim));
+      group.add(tracer);
+      projectiles.push({
+        mesh: tracer,
+        pos: origin,
+        vel: aim.multiplyScalar(820),
+        friendly: true,
+        isMissile: false,
+        target: null,
+        targetEnemy: null,
+        targetDefense: null,
+        age: 0,
+        life: 2.4,
+        damage: 12,
+        alive: true,
+      });
+      wingman.cooldown = 1.25 + i * 0.2;
+    });
 
     // Update ground defenses (SAM / AAA / Radar / Destroyer / CIWS)
     let lockWarning = false;
@@ -728,20 +862,25 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
           : mission.id === 'dune'
             ? enemiesAlive === 0
             : flaresActive > 0 || defensesDestroyed > 0 || !samIncoming;
-    const obj3 =
-      mission.id === 'dune'
-        ? defenses.some((d) => d.kind === 'aaa' && !d.alive) && defenses.filter((d) => d.kind === 'aaa' && d.alive).length === 0
-        : enemiesAlive === 0;
+    const threatsCleared = enemiesAlive === 0 && defensesDestroyed === defenses.length;
+    const captureDistance = Math.hypot(playerPos.x - mission.enemyBase.x, playerPos.z - mission.enemyBase.z);
+    const lowAndSlow = playerPos.y - sampleH(playerPos.x, playerPos.z) < 110 && playerVel.length() < 150;
+    if (!baseCaptured && threatsCleared && captureDistance < 320 && lowAndSlow) {
+      baseCaptureProgress = Math.min(1, baseCaptureProgress + dt / 10);
+      if (baseCaptureProgress >= 1) baseCaptured = true;
+    } else if (!baseCaptured) {
+      baseCaptureProgress = Math.max(0, baseCaptureProgress - dt * 0.35);
+    }
+
+    const obj3 = baseCaptured;
 
     let outcome: CombatSnapshot['outcome'] = 'PLAYING';
     if (crashed || playerHp <= 0) outcome = 'DESTROYED';
-    else if (enemiesAlive === 0) outcome = 'VICTORY';
-    else if (enemiesEscaped > 0) outcome = 'ESCAPED';
+    else if (baseCaptured) outcome = 'VICTORY';
 
     return {
       enemiesAlive,
       enemiesTotal: enemies.length,
-      enemiesEscaped,
       defensesDestroyed,
       defensesTotal: defenses.length,
       lockWarning,
@@ -755,6 +894,9 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       lockedTargetScreen,
       objectivesDone: [obj1, obj2, obj3],
       outcome,
+      baseCaptureProgress,
+      baseCaptured,
+      wingmenAlive: wingmen.length,
       playerTrail,
     };
   };
@@ -774,12 +916,14 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
     group,
     defenses,
     enemies,
+    wingmen,
     get flaresActive() {
       return flares.filter((f) => f.alive).length;
     },
     fireGun,
     fireMissile,
     deployFlare,
+    rearm,
     update,
     getProjectiles,
     dispose,

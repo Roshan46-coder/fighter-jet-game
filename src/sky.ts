@@ -114,51 +114,134 @@ export function createSky(): SkySystem {
   const dome = new THREE.Mesh(skyGeo, skyMat);
   dome.frustumCulled = false;
 
-  // Soft 3D volumetric cloud puffs drifting around the mountains at flight altitude (~1200-2100m)
+  // Ray-marched cloud volumes add depth, soft edges, and self-shadowing.
   const cloudLayer = new THREE.Group();
-  const puffCanvas = document.createElement('canvas');
-  puffCanvas.width = puffCanvas.height = 128;
-  const ctx = puffCanvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grad.addColorStop(0.0, 'rgba(255,248,238,0.38)');
-  grad.addColorStop(0.45, 'rgba(245,236,228,0.16)');
-  grad.addColorStop(1.0, 'rgba(245,236,228,0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 128, 128);
-  const puffTex = new THREE.CanvasTexture(puffCanvas);
-  puffTex.colorSpace = THREE.SRGBColorSpace;
+  const noiseSize = 128;
+  const noiseData = new Uint8Array(noiseSize * noiseSize * 4);
+  for (let y = 0; y < noiseSize; y++) {
+    for (let x = 0; x < noiseSize; x++) {
+      const u = (x / noiseSize) * Math.PI * 2;
+      const v = (y / noiseSize) * Math.PI * 2;
+      const value =
+        0.5 +
+        Math.sin(2 * u + v) * 0.16 +
+        Math.sin(5 * u - 3 * v) * 0.11 +
+        Math.sin(11 * u + 7 * v) * 0.055 +
+        Math.sin(19 * u - 13 * v) * 0.025;
+      const i = (y * noiseSize + x) * 4;
+      const channel = Math.round(THREE.MathUtils.clamp(value, 0, 1) * 255);
+      noiseData[i] = noiseData[i + 1] = noiseData[i + 2] = channel;
+      noiseData[i + 3] = 255;
+    }
+  }
+  const noiseTexture = new THREE.DataTexture(noiseData, noiseSize, noiseSize, THREE.RGBAFormat);
+  noiseTexture.wrapS = noiseTexture.wrapT = THREE.RepeatWrapping;
+  noiseTexture.minFilter = noiseTexture.magFilter = THREE.LinearFilter;
+  noiseTexture.needsUpdate = true;
 
-  const cloudMat = new THREE.SpriteMaterial({
-    map: puffTex,
+  const cloudMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    opacity: 0.42,
-    color: 0xffe4cc,
+    side: THREE.BackSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uNoise: { value: noiseTexture },
+      uSunDir: { value: new THREE.Vector3(-0.9, 0.2, -0.3).normalize() },
+      uCloudBase: { value: new THREE.Color(0xe4e9ef) },
+      uSunColor: { value: new THREE.Color(0xffdca0) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vLocalPos;
+      varying vec3 vLocalCamera;
+      void main() {
+        vLocalPos = position;
+        vLocalCamera = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform sampler2D uNoise;
+      uniform vec3 uSunDir;
+      uniform vec3 uCloudBase;
+      uniform vec3 uSunColor;
+      varying vec3 vLocalPos;
+      varying vec3 vLocalCamera;
+
+      float sampleNoise(vec2 uv) {
+        return texture2D(uNoise, uv).r;
+      }
+
+      void main() {
+        vec3 rayDir = normalize(vLocalPos - vLocalCamera);
+        vec3 invRay = 1.0 / rayDir;
+        vec3 t0 = (-0.5 - vLocalCamera) * invRay;
+        vec3 t1 = (0.5 - vLocalCamera) * invRay;
+        vec3 tNear = min(t0, t1);
+        vec3 tFar = max(t0, t1);
+        float rayStart = max(max(tNear.x, tNear.y), max(tNear.z, 0.0));
+        float rayEnd = min(min(tFar.x, tFar.y), tFar.z);
+        if (rayEnd <= rayStart) discard;
+
+        float stepSize = (rayEnd - rayStart) / 18.0;
+        vec2 wind = vec2(uTime * 0.0025, uTime * 0.0011);
+        vec3 accumulatedColor = vec3(0.0);
+        float accumulatedAlpha = 0.0;
+
+        for (int i = 0; i < 18; i++) {
+          float distanceAlongRay = rayStart + (float(i) + 0.5) * stepSize;
+          if (distanceAlongRay > rayEnd || accumulatedAlpha > 0.96) break;
+
+          vec3 p = vLocalCamera + rayDir * distanceAlongRay;
+          float radial = length(p * vec3(1.0, 1.28, 1.0));
+          float envelope = 1.0 - smoothstep(0.34, 0.52, radial);
+          vec2 uvA = p.xz * vec2(4.5, 3.8) + wind;
+          vec2 uvB = p.xy * 3.7 + p.z * 1.4 - wind.yx * 0.8;
+          vec2 uvC = p.yz * 6.1 - wind * 1.3;
+          float n = sampleNoise(uvA) * 0.52 + sampleNoise(uvB) * 0.31 + sampleNoise(uvC) * 0.17;
+          float density = smoothstep(0.43, 0.69, n + envelope * 0.48) * envelope;
+
+          if (density > 0.01) {
+            float shadowNoise = sampleNoise((p.xz + uSunDir.xz * 0.12) * 3.4 + wind);
+            float lighting = clamp(0.67 + (n - shadowNoise) * 0.9 + max(dot(normalize(p * vec3(1.0, 1.28, 1.0) + 0.001), uSunDir), 0.0) * 0.35, 0.24, 1.1);
+            vec3 cloudColor = uCloudBase * mix(0.55, 1.3, lighting);
+            cloudColor += uSunColor * pow(max(dot(rayDir, uSunDir), 0.0), 5.0) * 0.14;
+            float sampleAlpha = 1.0 - exp(-density * stepSize * 9.0);
+            accumulatedColor += (1.0 - accumulatedAlpha) * cloudColor * sampleAlpha;
+            accumulatedAlpha += (1.0 - accumulatedAlpha) * sampleAlpha;
+          }
+        }
+
+        if (accumulatedAlpha < 0.015) discard;
+        gl_FragColor = vec4(accumulatedColor / accumulatedAlpha, accumulatedAlpha);
+      }
+    `,
   });
 
   const cloudRng = (s: number) => {
     const x = Math.sin(s * 91.3 + 17.7) * 43758.5453;
     return x - Math.floor(x);
   };
-  for (let i = 0; i < 48; i++) {
+  const cloudGeometry = new THREE.BoxGeometry(1, 1, 1);
+  for (let i = 0; i < 24; i++) {
     const ang = cloudRng(i * 3.1) * Math.PI * 2;
-    const rad = 1800 + cloudRng(i * 7.3) * 9500;
-    const alt = 1150 + cloudRng(i * 11.7) * 1100;
-    const clusterSize = 3 + Math.floor(cloudRng(i * 13.3) * 3);
-    for (let j = 0; j < clusterSize; j++) {
-      const s = new THREE.Sprite(cloudMat);
-      s.position.set(
-        Math.cos(ang) * rad + (cloudRng(i * 23 + j * 5) - 0.5) * 900,
-        alt + (cloudRng(i * 29 + j * 3) - 0.5) * 140,
-        Math.sin(ang) * rad + (cloudRng(i * 31 + j * 9) - 0.5) * 900 - 1600,
-      );
-      const sx = 950 + cloudRng(i * 19 + j * 7) * 1100;
-      const sy = 260 + cloudRng(i * 17 + j * 11) * 260;
-      s.scale.set(sx, sy, 1);
-      cloudLayer.add(s);
-    }
+    const rad = 900 + cloudRng(i * 7.3) * 9700;
+    const cloud = new THREE.Mesh(cloudGeometry, cloudMat);
+    cloud.position.set(
+      Math.cos(ang) * rad + (cloudRng(i * 23) - 0.5) * 800,
+      900 + cloudRng(i * 11.7) * 1400,
+      Math.sin(ang) * rad - 1600 + (cloudRng(i * 31) - 0.5) * 800,
+    );
+    cloud.scale.set(
+      1500 + cloudRng(i * 19) * 1700,
+      520 + cloudRng(i * 17) * 520,
+      1400 + cloudRng(i * 13.3) * 1800,
+    );
+    cloudLayer.add(cloud);
   }
 
+  const sunColor = new THREE.Color();
+  const cloudWhite = new THREE.Color(0xffffff);
   const update = (
     time: number,
     sunDir: THREE.Vector3,
@@ -172,8 +255,12 @@ export function createSky(): SkySystem {
     skyMat.uniforms.uHorizonColor.value.copy(fogColor);
     skyMat.uniforms.uZenithColor.value.copy(skyColor);
     const warm = Math.max(0.15, Math.min(1.0, sunDir.y * 3.0 + 0.35));
-    skyMat.uniforms.uSunColor.value.setRGB(1.0, 0.72 + warm * 0.25, 0.45 + warm * 0.5);
-    cloudMat.color.copy(fogColor).lerp(new THREE.Color(0xffffff), 0.45);
+    sunColor.setRGB(1.0, 0.72 + warm * 0.25, 0.45 + warm * 0.5);
+    skyMat.uniforms.uSunColor.value.copy(sunColor);
+    cloudMat.uniforms.uTime.value = time;
+    cloudMat.uniforms.uSunDir.value.copy(sunDir);
+    cloudMat.uniforms.uSunColor.value.copy(sunColor);
+    cloudMat.uniforms.uCloudBase.value.copy(fogColor).lerp(cloudWhite, 0.72);
     cloudLayer.position.x = Math.sin(time * 0.008) * 180;
   };
 

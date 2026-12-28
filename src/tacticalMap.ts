@@ -1,6 +1,6 @@
-import type { MissionDef } from './missions';
+import { HOME_BASE, type MissionDef } from './missions';
 import { TERRAIN_RES, TERRAIN_SIZE, type FootprintRect } from './terrain';
-import type { CombatSnapshot, LiveDefense, LiveEnemy } from './combat';
+import type { CombatSnapshot, LiveDefense, LiveEnemy, LiveWingman } from './combat';
 
 // Renders the live top-down tactical radar map matching the 4 uploaded reference maps!
 export class TacticalMapRenderer {
@@ -135,6 +135,19 @@ export class TacticalMapRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+
+    for (const base of [
+      { x: HOME_BASE.x, z: HOME_BASE.z, label: 'HOME', color: '#58cfff' },
+      { x: mission.enemyBase.x, z: mission.enemyBase.z, label: 'ENEMY', color: '#ff594a' },
+    ]) {
+      const [bx, by] = toPx(base.x, base.z);
+      ctx.strokeStyle = base.color;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx - 6, by - 6, 12, 12);
+      ctx.font = '700 8px Consolas, monospace';
+      ctx.fillStyle = base.color;
+      ctx.fillText(base.label, bx + 8, by + 3);
+    }
   }
 
   public render(
@@ -145,6 +158,7 @@ export class TacticalMapRenderer {
     playerHeadingRad: number,
     defenses: LiveDefense[],
     enemies: LiveEnemy[],
+    wingmen: LiveWingman[],
     projectiles: Array<{ x: number; z: number; friendly: boolean; isMissile: boolean }>,
     snap: CombatSnapshot,
   ): void {
@@ -168,13 +182,6 @@ export class TacticalMapRenderer {
       ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, H); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(W, p); ctx.stroke();
     }
-
-    // Northern escape boundary line
-    const [, escY] = toPx(0, mission.escapeZ);
-    ctx.strokeStyle = 'rgba(255, 80, 60, 0.55)';
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath(); ctx.moveTo(0, escY); ctx.lineTo(W, escY); ctx.stroke();
-    ctx.setLineDash([]);
 
     // Rotating subtle radar sweep arc
     const sweep = (time * 0.9) % (Math.PI * 2);
@@ -318,6 +325,14 @@ export class TacticalMapRenderer {
       ctx.font = '700 8px Consolas, monospace';
       ctx.fillStyle = '#ff9888';
       ctx.fillText(e.callsign, ex + 8, ey + 3);
+    }
+
+    for (const wingman of wingmen) {
+      const [wx, wy] = toPx(wingman.pos.x, wingman.pos.z);
+      ctx.fillStyle = '#9beaff';
+      ctx.beginPath();
+      ctx.arc(wx, wy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Friendly Eurofighter jet icon (glowing cyan/green interceptor dart)
