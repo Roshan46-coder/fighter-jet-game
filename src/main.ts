@@ -19,14 +19,46 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(64, innerWidth / innerHeight, 0.4, 38000);
 
 const sunLight = new THREE.DirectionalLight(0xffbd75, 2.8);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(4096, 4096);
+sunLight.shadow.camera.left = -5000;
+sunLight.shadow.camera.right = 5000;
+sunLight.shadow.camera.top = 5000;
+sunLight.shadow.camera.bottom = -5000;
+sunLight.shadow.camera.near = 0.1;
+sunLight.shadow.camera.far = 22000;
+sunLight.shadow.camera.updateProjectionMatrix();
+sunLight.shadow.bias = -0.00008;
+sunLight.shadow.normalBias = 1.5;
 const hemiLight = new THREE.HemisphereLight(0x88b4ff, 0x443528, 1.05);
-scene.add(sunLight, hemiLight);
+scene.add(sunLight, sunLight.target, hemiLight);
+
+function configureShadowMeshes(root: THREE.Object3D) {
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    object.castShadow = materials.some(
+      (material) =>
+        (material instanceof THREE.MeshStandardMaterial || material instanceof THREE.MeshPhysicalMaterial) &&
+        !material.transparent &&
+        material.opacity >= 1,
+    );
+    object.receiveShadow =
+      object.material instanceof THREE.ShaderMaterial ||
+      materials.some(
+        (material) =>
+          material instanceof THREE.MeshStandardMaterial || material instanceof THREE.MeshPhysicalMaterial,
+      );
+  });
+}
 
 const pmrem = new THREE.PMREMGenerator(renderer);
 let envRT: THREE.WebGLRenderTarget | null = null;
@@ -58,6 +90,7 @@ const sky = createSky();
 scene.add(sky.dome, sky.cloudLayer);
 
 const jet = createEurofighterJet();
+configureShadowMeshes(jet.group);
 scene.add(jet.group);
 
 const effects = createEffects();
@@ -162,12 +195,14 @@ function loadMission(idx: number) {
   bakeEnvironment(fogCol, skyCol, sunCol, th.sunDir);
 
   terrain = createTerrain(activeMission);
+  configureShadowMeshes(terrain.group);
   scene.add(terrain.group);
 
   water = createWater(terrain.heightTexture, activeMission);
   scene.add(water.mesh);
 
   combat = createCombat(activeMission, terrain.sampleHeight);
+  configureShadowMeshes(combat.group);
   scene.add(combat.group);
 
   tacticalMap.bakeBase(activeMission, terrain.heightMap, terrain.footprints);
@@ -398,6 +433,10 @@ renderer.setAnimationLoop((now: number) => {
   jet.group.updateMatrixWorld(true);
 
   const th = activeMission.theme;
+  sunLight.target.position.copy(jetPosInterp);
+  sunLight.position.copy(jetPosInterp).addScaledVector(th.sunDir, 12000);
+  sunLight.target.updateMatrixWorld();
+  sunLight.updateMatrixWorld();
   const fogCol = new THREE.Color(th.fogColor);
   const skyCol = new THREE.Color(th.skyColor);
   const sunCol = new THREE.Color(th.sunColor);

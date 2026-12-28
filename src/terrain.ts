@@ -655,30 +655,45 @@ export function createTerrain(mission: MissionDef): TerrainData {
     mission.id === 'canyon' ? 0 : mission.id === 'azure' ? 1 : mission.id === 'dune' ? 2 : 3;
 
   const terrainMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uBiome: { value: biomeCode },
-      uSunDir: { value: mission.theme.sunDir.clone() },
-      uSunColor: { value: new THREE.Color(mission.theme.sunColor) },
-      uSkyColor: { value: new THREE.Color(mission.theme.skyColor) },
-      uFogColor: { value: new THREE.Color(mission.theme.fogColor) },
-      uFogDensity: { value: mission.theme.fogDensity },
-      uSeaLevel: { value: mission.seaLevel },
-      uDetailNormal: { value: detailNormal },
-    },
+    lights: true,
+    uniforms: THREE.UniformsUtils.merge([
+      THREE.UniformsLib.lights,
+      {
+        uBiome: { value: biomeCode },
+        uSunDir: { value: mission.theme.sunDir.clone() },
+        uSunColor: { value: new THREE.Color(mission.theme.sunColor) },
+        uSkyColor: { value: new THREE.Color(mission.theme.skyColor) },
+        uFogColor: { value: new THREE.Color(mission.theme.fogColor) },
+        uFogDensity: { value: mission.theme.fogDensity },
+        uSeaLevel: { value: mission.seaLevel },
+        uDetailNormal: { value: detailNormal },
+      },
+    ]),
     vertexShader: /* glsl */ `
+      #define HAS_NORMAL
+      #include <common>
+      #include <shadowmap_pars_vertex>
       attribute float aFlow;
       varying vec3 vWorldPos;
       varying vec3 vNormal;
       varying float vFlow;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
+        vec4 worldPosition = wp;
+        vec4 mvPosition = viewMatrix * wp;
+        vec3 transformedNormal = normalize(mat3(modelMatrix) * normal);
         vWorldPos = wp.xyz;
-        vNormal = normalize(mat3(modelMatrix) * normal);
+        vNormal = transformedNormal;
         vFlow = aFlow;
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <shadowmap_vertex>
       }
     `,
     fragmentShader: /* glsl */ `
+      #include <common>
+      #include <lights_pars_begin>
+      #include <shadowmap_pars_fragment>
+      #include <shadowmask_pars_fragment>
       uniform float uBiome;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
@@ -737,9 +752,10 @@ export function createTerrain(mission: MissionDef): TerrainData {
         }
 
         float NdotL = max(dot(N, uSunDir), 0.0);
+        float shadowMask = getShadowMask();
         float ao = 1.0 - clamp(vFlow * 0.24 + slope * 0.2, 0.0, 0.42);
         vec3 ambient = uSkyColor * ao * (uBiome > 2.5 ? 0.55 : 0.42);
-        vec3 color = albedo * (ambient + uSunColor * NdotL * 1.35);
+        vec3 color = albedo * (ambient + uSunColor * NdotL * shadowMask * 1.35);
 
         float fogAmt = 1.0 - exp(-pow(dist * uFogDensity, 1.5));
         float sunGlow = pow(max(dot(-V, uSunDir), 0.0), 6.0);
