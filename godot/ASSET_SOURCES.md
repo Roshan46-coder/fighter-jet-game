@@ -16,12 +16,16 @@ All assets in `assets/gltf-samples` are downloaded test/sample models from the K
 | Lantern | https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Lantern | Each model folder contains `LICENSE.md` |
 | ToyCar | https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/ToyCar | Each model folder contains `LICENSE.md` |
 
-The Stage 1 fighter, ocean, sky, and HUD are procedural assets created in this repository and use no third-party model licence.
+The playable twin-engine fighter, ocean, sky, and HUD are procedural assets created in this repository and use no third-party model licence.
 
-## Stage 1 Fighter Model
+## Playable Fighter Model
+
+- Built procedurally in `jet_model.gd`: twin-engine, twin-tail carrier fighter with gray camouflage, underwing missiles, and "704" tail markings, based on the project's reference art sheet.
+
+## Earlier Prototype Fighter Model (no longer used)
 
 - Model: [Jet](https://poly.pizza/m/6fyLMORhgGK)
 - Author: jeremy
 - Licence: [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/)
-- Local file: `assets/free-models/fighter-jet.glb`
+- Local file: `assets/free-models/fighter-jet.glb` (retained but not loaded by the game)
 - Attribution in documentation: “Jet” by jeremy, Poly Pizza, CC BY 3.0.

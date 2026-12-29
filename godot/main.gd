@@ -1,13 +1,12 @@
 extends Node3D
 
+const JetModel := preload("res://jet_model.gd")
 const AIRSPEED_MIN := 80.0
 const AIRSPEED_MAX := 420.0
 const CARRIER_DECK_TOP := 8.0
 const DECK_START_POSITION := Vector3(0.0, 9.0, 34.0)
 
 var jet: Node3D
-var procedural_jet: Node3D
-var fighter_model: Node3D
 var carrier: Node3D
 var landing_gear: Node3D
 var chase_camera: Camera3D
@@ -239,64 +238,16 @@ func _create_jet() -> void:
 	jet.name = "FighterJet"
 	add_child(jet)
 
-	fighter_model = null
-	var model_path := "res://assets/free-models/fighter-jet.glb"
-	if ResourceLoader.exists(model_path):
-		var packed: PackedScene = load(model_path)
-		if packed != null:
-			fighter_model = packed.instantiate()
-			fighter_model.name = "FreeJetModel"
-			# The downloaded model has a 18 m camera reference scale.
-			fighter_model.scale = Vector3.ONE * 1.35
-			fighter_model.rotation_degrees.y = 180.0
-			jet.add_child(fighter_model)
-			_inspect_fighter_model(fighter_model)
+	var model := JetModel.build()
+	model.name = "TwinEngineFighterModel"
+	jet.add_child(model)
 
-	procedural_jet = null
-	if fighter_model == null:
-		procedural_jet = _create_fallback_jet()
-		jet.add_child(procedural_jet)
-
-	_add_engine_glow(Vector3(-0.92, -0.15, 5.55))
-	_add_engine_glow(Vector3(0.92, -0.15, 5.55))
-	_add_engine_light(Vector3(-0.92, -0.15, 5.55))
-	_add_engine_light(Vector3(0.92, -0.15, 5.55))
-
-
-func _inspect_fighter_model(root: Node) -> void:
-	print("Fighter model nodes:")
-	for child in root.get_children():
-		var mesh_instance := child as MeshInstance3D
-		if mesh_instance != null:
-			print("  Mesh: ", child.name, " aabb=", mesh_instance.get_aabb())
-			if mesh_instance.mesh != null:
-				print("  triangles~=", mesh_instance.mesh.get_rid().get_id())
-		else:
-			print("  Node: ", child.name)
-
-
-func _create_fallback_jet() -> Node3D:
-	var fallback := Node3D.new()
-	var skin := StandardMaterial3D.new()
-	skin.albedo_color = Color(0.31, 0.36, 0.40)
-	skin.metallic = 0.72
-	skin.roughness = 0.34
-
-	var fuselage := MeshInstance3D.new()
-	fuselage.mesh = CapsuleMesh.new()
-	fuselage.scale = Vector3(0.85, 0.85, 5.6)
-	fuselage.rotation_degrees.x = 90.0
-	fuselage.material_override = skin
-	fallback.add_child(fuselage)
-
-	for side in [-1.0, 1.0]:
-		var wing := MeshInstance3D.new()
-		wing.mesh = BoxMesh.new()
-		wing.scale = Vector3(3.2, 0.09, 1.65)
-		wing.position = Vector3(side * 2.15, -0.05, 0.55)
-		wing.material_override = skin
-		fallback.add_child(wing)
-	return fallback
+	var nozzle_left := Vector3(-JetModel.NOZZLE_X, JetModel.NOZZLE_Y, JetModel.NOZZLE_Z)
+	var nozzle_right := Vector3(JetModel.NOZZLE_X, JetModel.NOZZLE_Y, JetModel.NOZZLE_Z)
+	_add_engine_glow(nozzle_left)
+	_add_engine_glow(nozzle_right)
+	_add_engine_light(nozzle_left)
+	_add_engine_light(nozzle_right)
 
 
 func _add_engine_glow(position: Vector3) -> void:
@@ -352,22 +303,59 @@ func _create_landing_gear() -> void:
 	wheel_material.albedo_color = Color(0.045, 0.055, 0.065)
 	wheel_material.metallic = 0.18
 	wheel_material.roughness = 0.76
-	for wheel_position in [
-		Vector3(-1.25, -0.88, 1.25),
-		Vector3(1.25, -0.88, 1.25),
-		Vector3(0.0, -0.72, -3.25)
+	var hub_material := StandardMaterial3D.new()
+	hub_material.albedo_color = Color(0.46, 0.50, 0.53)
+	hub_material.metallic = 0.72
+	hub_material.roughness = 0.34
+	var strut_material := StandardMaterial3D.new()
+	strut_material.albedo_color = Color(0.60, 0.64, 0.67)
+	strut_material.metallic = 0.68
+	strut_material.roughness = 0.36
+
+	for gear in [
+		{"position": Vector3(-1.35, -0.70, 1.15), "radius": 0.30, "hub": 0.13, "length": 0.42, "wheel_width": 0.20},
+		{"position": Vector3(1.35, -0.70, 1.15), "radius": 0.30, "hub": 0.13, "length": 0.42, "wheel_width": 0.20},
+		{"position": Vector3(0.0, -0.76, -3.20), "radius": 0.24, "hub": 0.10, "length": 0.38, "wheel_width": 0.16},
 	]:
+		var wheel_position: Vector3 = gear["position"]
+		var wheel_radius: float = gear["radius"]
 		var wheel := MeshInstance3D.new()
 		wheel.name = "GearWheel"
 		var wheel_mesh := CylinderMesh.new()
-		wheel_mesh.top_radius = 0.30
-		wheel_mesh.bottom_radius = 0.30
-		wheel_mesh.height = 0.20
+		wheel_mesh.top_radius = wheel_radius
+		wheel_mesh.bottom_radius = wheel_radius
+		wheel_mesh.height = float(gear["wheel_width"])
+		wheel_mesh.radial_segments = 20
 		wheel.mesh = wheel_mesh
 		wheel.rotation_degrees.z = 90.0
 		wheel.position = wheel_position
 		wheel.material_override = wheel_material
 		landing_gear.add_child(wheel)
+
+		var hub := MeshInstance3D.new()
+		hub.name = "GearHub"
+		var hub_mesh := CylinderMesh.new()
+		hub_mesh.top_radius = float(gear["hub"])
+		hub_mesh.bottom_radius = float(gear["hub"])
+		hub_mesh.height = float(gear["wheel_width"]) + 0.02
+		hub_mesh.radial_segments = 16
+		hub.mesh = hub_mesh
+		hub.rotation_degrees.z = 90.0
+		hub.position = wheel_position
+		hub.material_override = hub_material
+		landing_gear.add_child(hub)
+
+		var strut := MeshInstance3D.new()
+		strut.name = "GearStrut"
+		var strut_mesh := CylinderMesh.new()
+		strut_mesh.top_radius = 0.055
+		strut_mesh.bottom_radius = 0.055
+		strut_mesh.height = float(gear["length"])
+		strut_mesh.radial_segments = 10
+		strut.mesh = strut_mesh
+		strut.position = wheel_position + Vector3(0.0, float(gear["length"]) * 0.5 - 0.02, 0.0)
+		strut.material_override = strut_material
+		landing_gear.add_child(strut)
 
 
 func _create_crash_effect() -> void:
@@ -621,8 +609,8 @@ func _restart_flight() -> void:
 	crash_particles.emitting = false
 	crash_core.visible = false
 	crash_light.visible = false
-	chase_position = jet.global_position + Vector3(0.0, 11.0, 34.0)
-	chase_target = jet.global_position + Vector3(0.0, 0.0, -8.0)
+	chase_position = jet.global_position + Vector3(0.0, 7.5, 23.0)
+	chase_target = jet.global_position + Vector3(0.0, 0.4, -6.5)
 	_update_status()
 	_update_afterburners()
 
@@ -761,10 +749,10 @@ func _update_cameras(delta: float) -> void:
 	if camera_mode == 1:
 		return
 	var forward: Vector3 = -jet.global_transform.basis.z
-	var desired_position := jet.global_position - forward * 34.0 + jet.global_transform.basis.y * 11.0
-	var desired_target := jet.global_position + forward * 8.0
-	chase_position = chase_position.lerp(desired_position, 1.0 - exp(-delta * 8.0))
-	chase_target = chase_target.lerp(desired_target, 1.0 - exp(-delta * 11.0))
+	var desired_position := jet.global_position - forward * 23.0 + jet.global_transform.basis.y * 7.5
+	var desired_target := jet.global_position + forward * 6.5 + jet.global_transform.basis.y * 0.4
+	chase_position = chase_position.lerp(desired_position, 1.0 - exp(-delta * 20.0))
+	chase_target = chase_target.lerp(desired_target, 1.0 - exp(-delta * 22.0))
 	chase_camera.global_position = chase_position
 	chase_camera.look_at(chase_target, jet.global_transform.basis.y)
 	chase_camera.fov = lerp(chase_camera.fov, 55.0 + (airspeed - 80.0) / 340.0 * 7.0, 1.0 - exp(-delta * 4.0))
@@ -812,7 +800,7 @@ func _update_afterburners() -> void:
 	var length: float = lerp(0.5, 4.2, throttle)
 	for flame in afterburners:
 		flame.visible = throttle > 0.15
-		flame.position.z = 5.95 + length * 0.5
+		flame.position.z = JetModel.NOZZLE_Z + length * 0.5
 		var outer := flame.get_node("OuterFlame") as MeshInstance3D
 		outer.scale = Vector3(lerp(0.72, 1.25, throttle), length, lerp(0.72, 1.25, throttle))
 		var core := flame.get_node("BlueCore") as MeshInstance3D
