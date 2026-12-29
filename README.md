@@ -1,26 +1,29 @@
-# Canyon Run
+# Fleet Range (Godot 4.8)
 
-A playable low-altitude fighter flight through a warm red-rock canyon and winding river, with a wingman, target locks, missiles, and cinematic terrain impacts.
+Carrier-based fighter jet game built in Godot 4.8 inside [`godot/`](godot/).
 
 ## Run locally
 
-Requires Node.js 20 or newer.
+Open `godot/project.godot` in Godot 4.8 and press **F5**, or run from a terminal:
 
 ```sh
-npm install
-npm run dev
+D:\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64.exe --path D:\fleet-range\godot
 ```
 
 ## Controls
 
-- **W/S**: pitch; **A/D**: roll; **Q/E**: yaw
-- **Shift**: increase throttle; **Z** or **Ctrl**: decrease throttle
-- **X**, **Enter**, or the missile button: fire at the forward-locked target
-- **Space**: cannon; **F**: flares; **C**: change camera
-- **R**: restart the canyon flight
+- **Space**: Catapult launch from carrier deck
+- **T**: Carrier deck takeoff roll
+- **W / S**: Pitch up / down
+- **A / D**: Roll left / right
+- **Q / E**: Yaw left / right
+- **Shift / Z**: Throttle up / down
+- **G**: Toggle landing gear
+- **L**: Toggle carrier landing mode (glide path guide)
+- **C**: Toggle camera (`CHASE` / `COCKPIT`)
+- **R**: Restart flight
+- **F12**: Save screenshot (`godot/stage2-check.png`)
 
-The flight begins in the air above the river. Keep low through the canyon, fly with your wingman, and engage targets when the lock reticle is available.
+## Asset credits
 
-## Visual treatment
-
-The sortie uses a procedural twin-engine, twin-tail fighter with matte gray PBR paint, an eroded red-sandstone canyon, and a reflective animated river. Exhaust glow, volumetric smoke, impact particles, wing vapor trails, sun rays, speed-based motion blur, and warm cinematic color grading build the layered movie look shown in the reference reel.
+See [`godot/ASSET_SOURCES.md`](godot/ASSET_SOURCES.md).
