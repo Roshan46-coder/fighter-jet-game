@@ -3,6 +3,8 @@ import { createAircraftPBR, createGlowTexture, createTitaniumPBR } from './textu
 
 export interface JetRig {
   group: THREE.Group;
+  takeMissileStore: () => THREE.Group | null;
+  rearmMissiles: () => void;
   canardL: THREE.Group;
   canardR: THREE.Group;
   elevonL: THREE.Group;
@@ -141,8 +143,14 @@ function buildAirfoilPanel(
   return geo;
 }
 
-function buildMissle(skinMat: THREE.Material, darkMat: THREE.Material, noseMat: THREE.Material): THREE.Group {
+function buildMissle(
+  skinMat: THREE.Material,
+  darkMat: THREE.Material,
+  noseMat: THREE.Material,
+  bandMat: THREE.Material,
+): THREE.Group {
   const m = new THREE.Group();
+  m.name = 'air-to-air-missile';
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 3.3, 12), skinMat);
   body.rotation.x = Math.PI / 2;
   m.add(body);
@@ -166,30 +174,30 @@ function buildMissle(skinMat: THREE.Material, darkMat: THREE.Material, noseMat: 
   const s2 = s1.clone();
   s2.rotation.z = Math.PI / 2;
   m.add(s1, s2);
+
+  const forwardFinGeo = new THREE.BoxGeometry(0.28, 0.018, 0.24);
+  const forwardFinL = new THREE.Mesh(forwardFinGeo, darkMat);
+  forwardFinL.position.set(0, 0, 0.28);
+  const forwardFinR = forwardFinL.clone();
+  forwardFinR.rotation.z = Math.PI / 2;
+  m.add(forwardFinL, forwardFinR);
+
+  const warningBand = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.098, 0.065, 16), bandMat);
+  warningBand.rotation.x = Math.PI / 2;
+  warningBand.position.z = -1.12;
+  const serviceBand = warningBand.clone();
+  serviceBand.position.z = 0.72;
+  const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.11, 0.3, 14), darkMat);
+  nozzle.rotation.x = Math.PI / 2;
+  nozzle.position.z = 1.63;
+  m.add(warningBand, serviceBand, nozzle);
   return m;
 }
 
-// Supersonic fuel drop tank matching the twin under-fuselage tanks in all reference photos
-function buildDropTank(mat: THREE.Material, darkMat: THREE.Material): THREE.Group {
-  const t = new THREE.Group();
-  const tankStations = [
-    { z: -2.45, rx: 0.01, ryTop: 0.01, ryBot: 0.01, yOff: 0 },
-    { z: -1.95, rx: 0.19, ryTop: 0.19, ryBot: 0.19, yOff: 0 },
-    { z: -1.15, rx: 0.31, ryTop: 0.31, ryBot: 0.31, yOff: 0 },
-    { z: 0.65, rx: 0.31, ryTop: 0.31, ryBot: 0.31, yOff: 0 },
-    { z: 1.75, rx: 0.21, ryTop: 0.21, ryBot: 0.21, yOff: 0 },
-    { z: 2.35, rx: 0.01, ryTop: 0.01, ryBot: 0.01, yOff: 0 },
-  ];
-  t.add(new THREE.Mesh(buildLoftedFuselage(tankStations, 16), mat));
-  // Pylon strut attaching tank to underside
-  const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.42, 2.3), darkMat);
-  pylon.position.set(0, 0.36, -0.1);
-  t.add(pylon);
-  return t;
-}
-
-export function createEurofighterJet(): JetRig {
+export function createCanyonFighterJet(): JetRig {
   const group = new THREE.Group();
+  const missileStores: Array<THREE.Group | null> = Array(6).fill(null);
+  const missilePylons: Array<THREE.Mesh | null> = Array(6).fill(null);
   const airPBR = createAircraftPBR();
   const tiPBR = createTitaniumPBR();
   const glowTex = createGlowTexture(128);
@@ -200,6 +208,7 @@ export function createEurofighterJet(): JetRig {
     normalScale: new THREE.Vector2(0.55, 0.55),
     roughnessMap: airPBR.roughnessMap,
     metalnessMap: airPBR.metalnessMap,
+    color: 0xd0d0cc,
     roughness: 0.86,
     metalness: 0.2,
     side: THREE.DoubleSide,
@@ -227,6 +236,41 @@ export function createEurofighterJet(): JetRig {
     roughness: 0.48,
     metalness: 0.85,
   });
+
+  const missileBandMat = new THREE.MeshStandardMaterial({
+    color: 0xb18a3d,
+    roughness: 0.42,
+    metalness: 0.62,
+  });
+  const missileTemplate = buildMissle(skinMat, darkTrimMat, radomeMat, missileBandMat);
+
+  const mountMissileStores = () => {
+    const stations = [
+      [-4.78, -0.78, 3.0],
+      [-3.72, -0.78, 3.0],
+      [-2.66, -0.78, 3.0],
+      [2.66, -0.78, 3.0],
+      [3.72, -0.78, 3.0],
+      [4.78, -0.78, 3.0],
+    ];
+    for (let i = 0; i < missileStores.length; i++) {
+      if (missileStores[i]) continue;
+      const [x, y, z] = stations[i];
+      if (!missilePylons[i]) {
+        const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.38, 2.15), darkTrimMat);
+        pylon.position.set(x, y + 0.34, z);
+        pylon.name = `missile-pylon-${i + 1}`;
+        group.add(pylon);
+        missilePylons[i] = pylon;
+      }
+      const missile = missileTemplate.clone(true);
+      missile.position.set(x, y, z);
+      missile.name = `missile-store-${i + 1}`;
+      group.add(missile);
+      missileStores[i] = missile;
+    }
+  };
+  mountMissileStores();
 
   const canopyGlassMat = new THREE.MeshPhysicalMaterial({
     color: 0x1a2634,
@@ -410,40 +454,17 @@ export function createEurofighterJet(): JetRig {
     group.add(button);
   }
 
-  // 3. TWIN RECTANGULAR UNDER-FUSELAGE CHIN SPLITTER INTAKE (iconic Typhoon face!)
-  const intakeOuter = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.68, 3.8), skinMat);
-  intakeOuter.position.set(0, -0.78, -1.55);
-  group.add(intakeOuter);
-
-  // Sloped front intake lip & sharp side splitter cheeks
+  // Side intakes keep the nose clean and blend into the stealth-style forebody.
   for (const s of [-1, 1]) {
-    const lip = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.66, 0.85), skinMat);
-    lip.position.set(s * 0.72, -0.76, -3.65);
-    lip.rotation.x = -0.18;
-    group.add(lip);
+    const intakeLip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.62, 1.55), skinMat);
+    intakeLip.position.set(s * 0.97, -0.12, -2.5);
+    intakeLip.rotation.y = s * -0.18;
+    group.add(intakeLip);
 
-    // Dark recessed twin air duct throats
-    const duct = new THREE.Mesh(
-      new THREE.BoxGeometry(0.58, 0.50, 0.55),
-      new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.95, metalness: 0.1 }),
-    );
-    duct.position.set(s * 0.35, -0.78, -3.28);
-    group.add(duct);
-
-    // Metallic bright interior compressor lip highlight (visible in front view upload)
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.04, 0.18), titaniumMat);
-    rim.position.set(s * 0.35, -0.54, -3.52);
-    group.add(rim);
+    const intake = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.4, 1.12), darkTrimMat);
+    intake.position.set(s * 1.06, -0.12, -2.48);
+    group.add(intake);
   }
-  // Central vertical divider splitter plate
-  const divider = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.60, 1.15), skinMat);
-  divider.position.set(0, -0.78, -3.55);
-  group.add(divider);
-
-  // Chin pitot / sensor blade behind intake underside (matches side/front uploads)
-  const chinAntenna = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.36, 0.28), darkTrimMat);
-  chinAntenna.position.set(0, -1.24, -2.55);
-  group.add(chinAntenna);
   const pirSensor = new THREE.Mesh(
     new THREE.SphereGeometry(0.075, 10, 8),
     new THREE.MeshStandardMaterial({ color: 0x1c2836, roughness: 0.15, metalness: 0.8 }),
@@ -451,19 +472,18 @@ export function createEurofighterJet(): JetRig {
   pirSensor.position.set(-0.28, 0.56, -5.65);
   group.add(pirSensor);
 
-  // 4. CLOSE-COUPLED ANHEDRAL FOREPLANE CANARDS (dynamic deflection!)
+  // Small leading-edge strakes retain the control anchors without the large canard silhouette.
   const makeCanard = (side: number): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(side * 0.52, -0.05, -5.25);
-    // Anhedral droop visible in the uploaded front view!
-    pivot.rotation.z = side * -0.26;
+    pivot.position.set(side * 0.68, -0.02, -4.25);
+    pivot.rotation.z = side * -0.08;
     const mesh = new THREE.Mesh(
       buildAirfoilPanel(
         [
-          [0, -0.45, 1.35],
-          [1.52, 0.55, 0.56],
+          [0, -0.28, 0.86],
+          [0.92, 0.36, 0.32],
         ],
-        0.055,
+        0.035,
         8,
         side,
       ),
@@ -476,16 +496,16 @@ export function createEurofighterJet(): JetRig {
   const canardR = makeCanard(1);
   const canardL = makeCanard(-1);
 
-  // 5. CROPPED DELTA MAIN WINGS (accurate Typhoon planform!)
+  // Broad swept trapezoid wings give the jet a twin-tail interceptor silhouette.
   const wingR = new THREE.Mesh(
     buildAirfoilPanel(
       [
-        [0.85, -2.35, 6.25],
-        [2.65, -0.42, 4.45],
-        [4.55, 1.55, 2.55],
-        [5.48, 2.52, 1.68],
+        [0.9, -2.5, 5.15],
+        [2.7, -0.35, 4.0],
+        [4.85, 1.18, 2.5],
+        [6.0, 2.48, 1.18],
       ],
-      0.048,
+      0.052,
       12,
       1,
     ),
@@ -494,12 +514,12 @@ export function createEurofighterJet(): JetRig {
   const wingL = new THREE.Mesh(
     buildAirfoilPanel(
       [
-        [0.85, -2.35, 6.25],
-        [2.65, -0.42, 4.45],
-        [4.55, 1.55, 2.55],
-        [5.48, 2.52, 1.68],
+        [0.9, -2.5, 5.15],
+        [2.7, -0.35, 4.0],
+        [4.85, 1.18, 2.5],
+        [6.0, 2.48, 1.18],
       ],
-      0.048,
+      0.052,
       12,
       -1,
     ),
@@ -522,123 +542,64 @@ export function createEurofighterJet(): JetRig {
   const elevonR = makeElevon(1);
   const elevonL = makeElevon(-1);
 
-  // 6. TALL SINGLE SWEPT VERTICAL TAIL FIN (matching all 6 reference views!)
-  const finGeo = buildAirfoilPanel(
-    [
-      [0.0, 2.35, 3.85],
-      [2.25, 4.48, 2.02],
-      [3.52, 5.75, 0.96],
-    ],
-    0.052,
-    10,
-    1,
-  );
-  const fin = new THREE.Mesh(finGeo, skinMat);
-  fin.rotation.z = Math.PI / 2;
-  fin.position.set(0, 0.56, 0);
-  group.add(fin);
+  const makeTailplane = (side: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.48, 0.12, 2.7);
+    const surface = new THREE.Mesh(
+      buildAirfoilPanel(
+        [
+          [0, -0.45, 2.15],
+          [1.85, 0.62, 1.05],
+        ],
+        0.05,
+        10,
+        side,
+      ),
+      skinMat,
+    );
+    pivot.add(surface);
+    group.add(pivot);
+    return pivot;
+  };
+  const tailplaneL = makeTailplane(-1);
+  const tailplaneR = makeTailplane(1);
 
-  // Low-visibility squadron markings on both sides of the tail.
-  const markingCanvas = document.createElement('canvas');
-  markingCanvas.width = 192;
-  markingCanvas.height = 256;
-  const marking = markingCanvas.getContext('2d')!;
-  marking.strokeStyle = '#b2bdc7';
-  marking.lineWidth = 7;
-  marking.beginPath();
-  marking.moveTo(28, 226);
-  marking.lineTo(142, 32);
-  marking.lineTo(165, 32);
-  marking.stroke();
-  marking.fillStyle = '#b2bdc7';
-  marking.font = 'bold 34px monospace';
-  marking.fillText('FR-07', 24, 182);
-  marking.font = 'bold 15px monospace';
-  marking.fillText('FLEET RANGE', 24, 207);
-  const markingTexture = new THREE.CanvasTexture(markingCanvas);
-  markingTexture.colorSpace = THREE.SRGBColorSpace;
-  const markingMat = new THREE.MeshBasicMaterial({
-    map: markingTexture,
-    transparent: true,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
+  // Twin canted vertical tails with separate rudder faces.
+  const tailProfile: Array<[number, number, number]> = [
+    [0, 1.65, 2.7],
+    [1.55, 3.7, 1.8],
+    [2.72, 5.0, 0.82],
+  ];
   for (const side of [-1, 1]) {
-    const decal = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 1.12), markingMat);
-    decal.position.set(side * 0.075, 2.82, 5.34);
-    decal.rotation.y = side * Math.PI / 2;
-    group.add(decal);
+    const fin = new THREE.Mesh(buildAirfoilPanel(tailProfile, 0.06, 10, 1), skinMat);
+    fin.rotation.z = Math.PI / 2 - side * 0.2;
+    fin.position.set(side * 0.86, 0.25, 0.3);
+    group.add(fin);
   }
 
-  // Leading-edge cooling scoop bullet fairing at base of vertical tail (seen in side & rear views)
-  const finBaseFairing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 2.3), skinMat);
-  finBaseFairing.position.set(0, 0.95, 3.6);
-  group.add(finBaseFairing);
-  const finIntake = new THREE.Mesh(
-    new THREE.BoxGeometry(0.24, 0.28, 0.14),
-    new THREE.MeshStandardMaterial({ color: 0x111316, roughness: 0.9 }),
-  );
-  finIntake.position.set(0, 0.95, 2.42);
-  group.add(finIntake);
-
-  // Tip ECM cap fairing on vertical tail
-  const finTipCap = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.32, 10), darkTrimMat);
-  finTipCap.rotation.x = Math.PI / 2;
-  finTipCap.position.set(0, 4.08, 6.22);
-  group.add(finTipCap);
-
-  // Parachute/APU housing between nozzles right beneath rudder trailing edge
+  // Parachute/APU housing between the twin nozzles.
   const chutePod = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.9, 12), skinMat);
   chutePod.rotation.x = Math.PI / 2;
   chutePod.position.set(0, 0.62, 6.05);
   group.add(chutePod);
 
-  // Animated rudder
+  // Animated rudders on both tails.
   const rudder = new THREE.Group();
-  rudder.position.set(0, 2.25, 6.12);
-  const rudderBlade = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.65, 0.65), darkTrimMat);
-  rudderBlade.rotation.x = -0.35;
-  rudderBlade.position.set(0, 0.15, 0.35);
-  rudder.add(rudderBlade);
+  for (const side of [-1, 1]) {
+    const rudderBlade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.15, 0.34), darkTrimMat);
+    rudderBlade.position.set(side * 1.27, 2.15, 4.55);
+    rudderBlade.rotation.x = -0.28;
+    rudder.add(rudderBlade);
+  }
   group.add(rudder);
 
-  // 7. ORDNANCE MATCHING THE 6 UPLOADED IMAGES
-  // Wingtip EW/ECM pods on both wingtips
-  for (const s of [-1, 1]) {
-    const pod = new THREE.Group();
-    pod.position.set(s * 5.58, -0.18, 3.25);
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.145, 2.25, 12), skinMat);
-    body.rotation.x = Math.PI / 2;
-    const tipF = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.42, 12), darkTrimMat);
-    tipF.rotation.x = -Math.PI / 2;
-    tipF.position.z = -1.32;
-    const tipR = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.38, 12), darkTrimMat);
-    tipR.rotation.x = Math.PI / 2;
-    tipR.position.z = 1.3;
-    pod.add(body, tipF, tipR);
-    group.add(pod);
-
-    // Outer underwing missile pylon + sleek Meteor/AMRAAM missile
-    const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.46, 2.15), darkTrimMat);
-    pylon.position.set(s * 4.22, -0.44, 2.55);
-    group.add(pylon);
-    const missile = buildMissle(skinMat, darkTrimMat, radomeMat);
-    missile.position.set(s * 4.22, -0.78, 2.48);
-    group.add(missile);
-
-    // Twin side-by-side under-fuselage supersonic drop tanks
-    const tank = buildDropTank(skinMat, darkTrimMat);
-    tank.position.set(s * 0.92, -1.16, 0.42);
-    group.add(tank);
-  }
-
-  // Centerline sensor/cannon pod ahead of the twin drop tanks (visible in bottom view)
+  // Centerline cannon fairing.
   const centerPod = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 1.85, 10), darkTrimMat);
   centerPod.rotation.x = Math.PI / 2;
   centerPod.position.set(0, -1.14, -1.25);
   group.add(centerPod);
 
-  // 8. TWIN EUROJET EJ200 EXHAUST NOZZLES + ANIMATED PETALS + SHOCK-DIAMOND AFTERBURNERS
+  // Twin afterburning exhausts with animated petals and shock-diamond plumes.
   const nozzlePetalsL: THREE.Mesh[] = [];
   const nozzlePetalsR: THREE.Mesh[] = [];
   const glowCores: THREE.Mesh[] = [];
@@ -862,11 +823,11 @@ export function createEurofighterJet(): JetRig {
     group.add(sheet);
   }
 
-  // Reference anchor nodes for wingtip & canard vapor ribbons
+  // Reference anchors for wingtip and forebody vapor ribbons.
   const tipL = new THREE.Object3D();
-  tipL.position.set(-5.58, -0.18, 4.45);
+  tipL.position.set(-5.85, -0.18, 3.25);
   const tipR = new THREE.Object3D();
-  tipR.position.set(5.58, -0.18, 4.45);
+  tipR.position.set(5.85, -0.18, 3.25);
   const cTipL = new THREE.Object3D();
   cTipL.position.set(-1.95, -0.42, -4.65);
   const cTipR = new THREE.Object3D();
@@ -897,6 +858,8 @@ export function createEurofighterJet(): JetRig {
     canardR.rotation.x = canardDefl;
     elevonL.rotation.x = THREE.MathUtils.clamp(pitchInput * 0.26 - rollInput * 0.32, -0.45, 0.45);
     elevonR.rotation.x = THREE.MathUtils.clamp(pitchInput * 0.26 + rollInput * 0.32, -0.45, 0.45);
+    tailplaneL.rotation.x = THREE.MathUtils.clamp(pitchInput * 0.14 - rollInput * 0.1, -0.3, 0.3);
+    tailplaneR.rotation.x = THREE.MathUtils.clamp(pitchInput * 0.14 + rollInput * 0.1, -0.3, 0.3);
     rudder.rotation.y = THREE.MathUtils.clamp(yawInput * 0.36, -0.42, 0.42);
 
     // Smooth gear deploy/retract animation
@@ -960,6 +923,22 @@ export function createEurofighterJet(): JetRig {
 
   return {
     group,
+    takeMissileStore: () => {
+      let index = missileStores.length - 1;
+      while (index >= 0 && !missileStores[index]) index--;
+      if (index < 0) return null;
+      const missile = missileStores[index];
+      if (!missile) return null;
+      group.updateMatrixWorld(true);
+      const position = missile.getWorldPosition(new THREE.Vector3());
+      const quaternion = missile.getWorldQuaternion(new THREE.Quaternion());
+      group.remove(missile);
+      missile.position.copy(position);
+      missile.quaternion.copy(quaternion);
+      missileStores[index] = null;
+      return missile;
+    },
+    rearmMissiles: mountMissileStores,
     canardL,
     canardR,
     elevonL,

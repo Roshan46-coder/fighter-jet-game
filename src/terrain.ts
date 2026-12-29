@@ -206,13 +206,13 @@ function generateHeightmap(mapId: MapId): { height: Float32Array; flow: Float32A
       if (mapId === 'canyon') {
         const cx = canyonCenterX(wz);
         const distFromCanyon = Math.abs(wx - cx);
-        const wall = smoothstep(260, 1250, distFromCanyon);
+        const wall = smoothstep(320, 850, distFromCanyon);
         const ridge = ridgedFbm(wx * 0.00048 + 3.2, wz * 0.00048 + 1.4, 5);
         const strata = ridgedFbm(wx * 0.0012 - 1.1, wz * 0.0012 + 4.8, 3);
-        h = -60 + wall * (420 + ridge * 680 + strata * 160);
-        // Subtle river bend carve down the floor
-        const river = 1 - smoothstep(45, 195, distFromCanyon);
-        h -= river * 14;
+        h = 35 + wall * (420 + ridge * 680 + strata * 160);
+        // Keep the valley floor dry and cut a narrow channel below the river surface.
+        const river = 1 - smoothstep(100, 300, distFromCanyon);
+        h -= river * 130;
       } else if (mapId === 'azure') {
         // Fortified rocky islands matching Operation Azure tactical map
         const islands: Array<[number, number, number, number]> = [
@@ -622,7 +622,7 @@ function buildNeonCity(group: THREE.Group, footprints: FootprintRect[], sampleH:
 export function createTerrain(mission: MissionDef): TerrainData {
   const group = new THREE.Group();
   const { height, flow } = generateHeightmap(mission.id);
-  flattenHomeBase(height);
+  if (mission.id !== 'canyon') flattenHomeBase(height);
   const n = TERRAIN_RES;
   const footprints: FootprintRect[] = [];
 
@@ -706,6 +706,23 @@ export function createTerrain(mission: MissionDef): TerrainData {
       varying vec3 vNormal;
       varying float vFlow;
 
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float noise2(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
       void main() {
         vec3 N = normalize(vNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
@@ -716,20 +733,35 @@ export function createTerrain(mission: MissionDef): TerrainData {
         vec3 dn1 = texture2D(uDetailNormal, vWorldPos.xz * 0.011).rgb * 2.0 - 1.0;
         vec3 dn2 = texture2D(uDetailNormal, vWorldPos.xz * 0.044).rgb * 2.0 - 1.0;
         float fade = 1.0 - smoothstep(1000.0, 8500.0, dist);
-        N = normalize(N + normalize(vec3(dn1.x * 0.45 + dn2.x * 0.2, 0.0, dn1.y * 0.45 + dn2.y * 0.2)) * (0.25 + slope * 0.45) * fade);
+        vec3 detailBump = vec3(dn1.x * 0.2 + dn2.x * 0.08, 0.0, dn1.y * 0.2 + dn2.y * 0.08);
+        N = normalize(N + detailBump * (0.22 + slope * 0.3) * fade);
 
         float strata = sin(h * 0.16 + dn1.x * 3.0) * 0.5 + 0.5;
         vec3 albedo = vec3(0.3);
+        float terrainRoughness = 0.84;
 
         if (uBiome < 0.5) {
-          // Iron Ridge Canyon: dark slate, ochre-brown strata, scree gullies, frost ridges
-          vec3 floorCol = vec3(0.20, 0.21, 0.20);
-          vec3 rockDark = vec3(0.18, 0.19, 0.21);
-          vec3 rockWarm = vec3(0.34, 0.28, 0.22);
-          vec3 ridgeCap = vec3(0.42, 0.44, 0.46);
+          // Iron Ridge Canyon: weathered, layered sandstone with triplanar mineral grain.
+          vec3 floorCol = vec3(0.40, 0.27, 0.19);
+          vec3 rockDark = vec3(0.25, 0.12, 0.09);
+          vec3 rockWarm = vec3(0.55, 0.22, 0.13);
+          vec3 ridgeCap = vec3(0.62, 0.40, 0.27);
           albedo = mix(floorCol, mix(rockDark, rockWarm, strata), smoothstep(-35.0, 260.0, h));
           albedo = mix(albedo, rockWarm * 1.15, smoothstep(0.12, 0.55, vFlow) * 0.55);
           albedo = mix(albedo, ridgeCap, smoothstep(680.0, 960.0, h) * (1.0 - slope * 0.5));
+          vec3 tri = pow(abs(N), vec3(4.0));
+          tri /= max(tri.x + tri.y + tri.z, 0.001);
+          float grainX = noise2(vWorldPos.zy * 0.025) * 0.72 + noise2(vWorldPos.zy * 0.16) * 0.28;
+          float grainY = noise2(vWorldPos.xz * 0.025) * 0.72 + noise2(vWorldPos.xz * 0.16) * 0.28;
+          float grainZ = noise2(vWorldPos.xy * 0.025) * 0.72 + noise2(vWorldPos.xy * 0.16) * 0.28;
+          float mineralGrain = dot(vec3(grainX, grainY, grainZ), tri);
+          float layerWarp = noise2(vWorldPos.xz * 0.0025 + dn1.xy * 1.4);
+          float layerSignal = sin(h * 0.095 + (layerWarp - 0.5) * 5.0) * 0.5 + 0.5;
+          float layerBand = smoothstep(0.57, 0.88, layerSignal) * smoothstep(70.0, 270.0, h);
+          vec3 layerColor = mix(rockDark * 1.25, ridgeCap, smoothstep(0.28, 0.72, mineralGrain));
+          albedo *= 0.68 + mineralGrain * 0.62 + (grainY - 0.5) * 0.12;
+          albedo = mix(albedo, layerColor, layerBand * 0.25);
+          terrainRoughness = 0.72 + mineralGrain * 0.22;
         } else if (uBiome < 1.5) {
           // Operation Azure: wet sand, tropical volcanic moss & slate cliffs
           vec3 sand = vec3(0.56, 0.50, 0.36);
@@ -754,8 +786,13 @@ export function createTerrain(mission: MissionDef): TerrainData {
         float NdotL = max(dot(N, uSunDir), 0.0);
         float shadowMask = getShadowMask();
         float ao = 1.0 - clamp(vFlow * 0.24 + slope * 0.2, 0.0, 0.42);
-        vec3 ambient = uSkyColor * ao * (uBiome > 2.5 ? 0.55 : 0.42);
+        vec3 ambientColor = uBiome < 0.5 ? mix(uSkyColor, uSunColor, 0.4) : uSkyColor;
+        float ambientStrength = uBiome < 0.5 ? 0.68 : uBiome > 2.5 ? 0.55 : 0.42;
+        vec3 ambient = ambientColor * ao * ambientStrength;
         vec3 color = albedo * (ambient + uSunColor * NdotL * shadowMask * 1.35);
+        vec3 H = normalize(uSunDir + V);
+        float specular = pow(max(dot(N, H), 0.0), mix(10.0, 52.0, 1.0 - terrainRoughness));
+        color += uSunColor * specular * mix(0.012, 0.055, 1.0 - terrainRoughness) * NdotL * shadowMask;
 
         float fogAmt = 1.0 - exp(-pow(dist * uFogDensity, 1.5));
         float sunGlow = pow(max(dot(-V, uSunDir), 0.0), 6.0);
@@ -787,11 +824,79 @@ export function createTerrain(mission: MissionDef): TerrainData {
     );
   };
 
-  buildHomeBase(group, footprints);
-  if (mission.id !== 'dune') {
-    buildEnemyBase(group, mission, sampleHeight, footprints);
-  } else {
+  if (mission.id === 'canyon') {
+    const rng = mulberry32(3817);
+    const transform = new THREE.Object3D();
+    const tint = new THREE.Color();
+    const rockCount = 360;
+    const rocks = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(1, 0),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.96 }),
+      rockCount,
+    );
+    rocks.castShadow = false;
+    rocks.receiveShadow = false;
+
+    for (let i = 0; i < rockCount; i++) {
+      const z = (rng() - 0.5) * TERRAIN_SIZE * 0.94;
+      const side = rng() < 0.5 ? -1 : 1;
+      const x = canyonCenterX(z) + side * (215 + rng() * 430);
+      const h = sampleHeight(x, z);
+      const size = 5 + rng() * 12;
+
+      transform.position.set(x, h + size * 0.28, z);
+      transform.rotation.set(rng() * 0.4, rng() * Math.PI, rng() * 0.3);
+      transform.scale.set(size * (0.65 + rng() * 0.65), size * (0.25 + rng() * 0.32), size * (0.55 + rng() * 0.75));
+      if (h <= mission.seaLevel + 2) transform.scale.setScalar(0);
+      transform.updateMatrix();
+      rocks.setMatrixAt(i, transform.matrix);
+
+      const shade = 0.72 + rng() * 0.52;
+      tint.setRGB(0.62 * shade, 0.34 * shade, 0.24 * shade);
+      rocks.setColorAt(i, tint);
+    }
+    rocks.instanceMatrix.needsUpdate = true;
+    if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
+    rocks.computeBoundingSphere();
+    group.add(rocks);
+
+    const shrubCount = 120;
+    const shrubs = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(1, 0),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 }),
+      shrubCount,
+    );
+    shrubs.castShadow = false;
+    shrubs.receiveShadow = false;
+    for (let i = 0; i < shrubCount; i++) {
+      const z = (rng() - 0.5) * TERRAIN_SIZE * 0.92;
+      const side = rng() < 0.5 ? -1 : 1;
+      const x = canyonCenterX(z) + side * (225 + rng() * 100);
+      const h = sampleHeight(x, z);
+      const size = 2.5 + rng() * 3.5;
+
+      transform.position.set(x, h + size * 0.42, z);
+      transform.rotation.set(rng() * 0.35, rng() * Math.PI, rng() * 0.35);
+      transform.scale.set(size * (0.8 + rng() * 0.6), size * (0.5 + rng() * 0.35), size * (0.8 + rng() * 0.6));
+      if (h <= mission.seaLevel + 2) transform.scale.setScalar(0);
+      transform.updateMatrix();
+      shrubs.setMatrixAt(i, transform.matrix);
+
+      const shade = 0.75 + rng() * 0.45;
+      tint.setRGB(0.38 * shade, 0.36 * shade, 0.2 * shade);
+      shrubs.setColorAt(i, tint);
+    }
+    shrubs.instanceMatrix.needsUpdate = true;
+    if (shrubs.instanceColor) shrubs.instanceColor.needsUpdate = true;
+    shrubs.computeBoundingSphere();
+    group.add(shrubs);
+  }
+
+  if (mission.id !== 'canyon') buildHomeBase(group, footprints);
+  if (mission.id === 'dune') {
     footprints.push({ x: mission.enemyBase.x, z: mission.enemyBase.z, w: 100, d: 1900, h: 35, color: '#ff594a' });
+  } else if (mission.id !== 'canyon') {
+    buildEnemyBase(group, mission, sampleHeight, footprints);
   }
 
   let radarDish: THREE.Object3D | null = null;

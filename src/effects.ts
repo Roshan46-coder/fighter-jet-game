@@ -33,6 +33,12 @@ interface Particle {
 export interface EffectsSystem {
   group: THREE.Group;
   reset: () => void;
+  startFlightAudio: () => void;
+  missileLaunch: (pos: THREE.Vector3, dir: THREE.Vector3) => void;
+  missileTrail: (pos: THREE.Vector3, vel: THREE.Vector3) => void;
+  missileImpact: (pos: THREE.Vector3, scale: number) => void;
+  terrainImpact: (pos: THREE.Vector3, scale: number) => void;
+  startMissileSound: () => () => void;
   update: (
     dt: number,
     time: number,
@@ -345,6 +351,212 @@ export function createEffects(): EffectsSystem {
   const backDir = new THREE.Vector3();
   const tmpVec = new THREE.Vector3();
   const tmpVel = new THREE.Vector3();
+  let audioContext: AudioContext | null = null;
+  let impactNoise: AudioBuffer | null = null;
+  let flightWindSource: AudioBufferSourceNode | null = null;
+  let flightWindFilter: BiquadFilterNode | null = null;
+  let flightWindGain: GainNode | null = null;
+
+  const getAudioContext = (): AudioContext | null => {
+    if (!window.AudioContext) return null;
+    audioContext ??= new AudioContext();
+    if (audioContext.state === 'suspended') void audioContext.resume();
+    return audioContext;
+  };
+
+  const startFlightAudio = () => {
+    const ctx = getAudioContext();
+    if (!ctx || flightWindSource) return;
+    const length = ctx.sampleRate * 4;
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      last = last * 0.985 + white * 0.015;
+      samples[i] = last * 2.8;
+    }
+    flightWindSource = ctx.createBufferSource();
+    flightWindFilter = ctx.createBiquadFilter();
+    flightWindGain = ctx.createGain();
+    flightWindSource.buffer = buffer;
+    flightWindSource.loop = true;
+    flightWindFilter.type = 'bandpass';
+    flightWindFilter.frequency.value = 520;
+    flightWindFilter.Q.value = 0.45;
+    flightWindGain.gain.value = 0.0001;
+    flightWindSource.connect(flightWindFilter).connect(flightWindGain).connect(ctx.destination);
+    flightWindSource.start();
+  };
+
+  const missileLaunch = (pos: THREE.Vector3, dir: THREE.Vector3) => {
+    backDir.copy(dir).normalize().negate();
+    for (let i = 0; i < 22; i++) {
+      const speed = 16 + Math.random() * 52;
+      spawnParticle(
+        pos.x, pos.y, pos.z,
+        backDir.x * speed + (Math.random() - 0.5) * 10,
+        backDir.y * speed + (Math.random() - 0.5) * 10,
+        backDir.z * speed + (Math.random() - 0.5) * 10,
+        0.16 + Math.random() * 0.36,
+        2.2 + Math.random() * 3.2,
+        2.2, 1.1 + Math.random() * 0.8, 0.42,
+      );
+    }
+    for (let i = 0; i < 5; i++) {
+      tmpVec.copy(pos).addScaledVector(backDir, i * 1.1);
+      tmpVel.copy(backDir).multiplyScalar(7 + Math.random() * 10);
+      spawnSmoke(tmpVec, tmpVel, 1.7 + Math.random() * 0.7, 0.7, 6.5, 0.52, i < 2 ? 0xb9bec4 : 0x777d84);
+    }
+
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(62, now + 0.48);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.075, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.52);
+  };
+
+  const missileTrail = (pos: THREE.Vector3, vel: THREE.Vector3) => {
+    backDir.copy(vel).normalize().negate();
+    tmpVec.copy(pos).addScaledVector(backDir, 2.2);
+    tmpVel.copy(backDir).multiplyScalar(22);
+    tmpVel.y += 1.2;
+    spawnSmoke(tmpVec, tmpVel, 2.6, 1.15, 11.5, 0.28, 0xb9bdc2);
+    if (Math.random() < 0.72) {
+      spawnParticle(
+        tmpVec.x, tmpVec.y, tmpVec.z,
+        backDir.x * 32 + (Math.random() - 0.5) * 5,
+        backDir.y * 32 + (Math.random() - 0.5) * 5,
+        backDir.z * 32 + (Math.random() - 0.5) * 5,
+        0.16 + Math.random() * 0.18,
+        1.3 + Math.random() * 1.8,
+        2.4, 1.15 + Math.random() * 0.6, 0.42,
+      );
+    }
+  };
+
+  const missileImpact = (pos: THREE.Vector3, scale: number) => {
+    for (let i = 0; i < 52; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const elevation = Math.random() * Math.PI;
+      const speed = (12 + Math.random() * 72) * scale / 52;
+      spawnParticle(
+        pos.x, pos.y, pos.z,
+        Math.cos(angle) * Math.sin(elevation) * speed,
+        Math.cos(elevation) * speed + 7,
+        Math.sin(angle) * Math.sin(elevation) * speed,
+        0.45 + Math.random() * 1.0,
+        2.2 + Math.random() * 4.4,
+        2.2, 0.7 + Math.random() * 1.0, 0.18,
+      );
+    }
+    for (let i = 0; i < 16; i++) {
+      tmpVec.set(
+        pos.x + (Math.random() - 0.5) * scale * 0.3,
+        pos.y + (Math.random() - 0.5) * scale * 0.2,
+        pos.z + (Math.random() - 0.5) * scale * 0.3,
+      );
+      tmpVel.set((Math.random() - 0.5) * 9, 4 + Math.random() * 14, (Math.random() - 0.5) * 9);
+      spawnSmoke(tmpVec, tmpVel, 3.4 + Math.random() * 2.4, scale * 0.06, scale * 0.46, 0.68, i < 5 ? 0x544d47 : 0x292a2d);
+    }
+
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (!impactNoise) {
+      impactNoise = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.8), ctx.sampleRate);
+      const samples = impactNoise.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    }
+    const now = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    noise.buffer = impactNoise;
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1200, now);
+    filter.frequency.exponentialRampToValueAtTime(150, now + 0.65);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.75);
+    noise.connect(filter).connect(gain).connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.78);
+  };
+
+  const terrainImpact = (pos: THREE.Vector3, scale: number) => {
+    for (let i = 0; i < 72; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const elevation = Math.random() * Math.PI * 0.72;
+      const speed = (20 + Math.random() * 76) * scale;
+      const earthy = Math.random();
+      spawnParticle(
+        pos.x, pos.y, pos.z,
+        Math.cos(angle) * Math.sin(elevation) * speed,
+        Math.cos(elevation) * speed + 12,
+        Math.sin(angle) * Math.sin(elevation) * speed,
+        0.9 + Math.random() * 1.8,
+        2.8 + Math.random() * 5.2,
+        earthy > 0.58 ? 1.35 : 0.88,
+        earthy > 0.58 ? 0.66 : 0.43,
+        earthy > 0.58 ? 0.34 : 0.24,
+      );
+    }
+
+    for (let i = 0; i < 28; i++) {
+      tmpVec.set(
+        pos.x + (Math.random() - 0.5) * 10 * scale,
+        pos.y + Math.random() * 6 * scale,
+        pos.z + (Math.random() - 0.5) * 10 * scale,
+      );
+      tmpVel.set(
+        (Math.random() - 0.5) * 18 * scale,
+        7 + Math.random() * 20 * scale,
+        (Math.random() - 0.5) * 18 * scale,
+      );
+      const dustColor = i < 7 ? 0x9b5631 : i < 17 ? 0xb47a50 : 0x66534a;
+      spawnSmoke(
+        tmpVec,
+        tmpVel,
+        4.2 + Math.random() * 3.2,
+        3.5 * scale,
+        (28 + Math.random() * 34) * scale,
+        0.62,
+        dustColor,
+      );
+    }
+  };
+
+  const startMissileSound = (): (() => void) => {
+    const ctx = getAudioContext();
+    if (!ctx) return () => undefined;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 92;
+    filter.type = 'lowpass';
+    filter.frequency.value = 260;
+    gain.gain.value = 0.018;
+    osc.connect(filter).connect(gain).connect(ctx.destination);
+    osc.start();
+    let stopped = false;
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      const now = ctx.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0.0001, now, 0.035);
+      osc.stop(now + 0.16);
+    };
+  };
 
   const update = (
     dt: number,
@@ -370,6 +582,12 @@ export function createEffects(): EffectsSystem {
     hasWater: boolean,
   ) => {
     const speed = jetVel.length();
+    if (flightWindGain && flightWindFilter && audioContext) {
+      const now = audioContext.currentTime;
+      const speedNorm = THREE.MathUtils.clamp(speed / 360, 0, 1);
+      flightWindGain.gain.setTargetAtTime(0.006 + speedNorm * speedNorm * 0.022, now, 0.12);
+      flightWindFilter.frequency.setTargetAtTime(300 + speedNorm * 560, now, 0.18);
+    }
     backDir.set(0, 0, 1).applyQuaternion(jetQuat);
 
     // Update vapor trail ribbon strength from G-load, AoA & airspeed
@@ -544,5 +762,5 @@ export function createEffects(): EffectsSystem {
     moteMat.opacity = THREE.MathUtils.clamp((speed - 35) / 260, 0.04, 0.34);
   };
 
-  return { group, reset, update };
+  return { group, reset, startFlightAudio, missileLaunch, missileTrail, missileImpact, terrainImpact, startMissileSound, update };
 }

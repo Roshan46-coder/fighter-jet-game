@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TERRAIN_SIZE } from './terrain';
+import { canyonCenterX, TERRAIN_SIZE } from './terrain';
 import type { MissionDef } from './missions';
 
 export interface WaterSystem {
@@ -20,6 +20,7 @@ export function createWater(heightTexture: THREE.DataTexture, mission: MissionDe
   geo.rotateX(-Math.PI / 2);
 
   const mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
     uniforms: {
       uTime: { value: 0 },
       uSunDir: { value: mission.theme.sunDir.clone() },
@@ -35,6 +36,7 @@ export function createWater(heightTexture: THREE.DataTexture, mission: MissionDe
       uJetPos: { value: new THREE.Vector3(0, 1000, 0) },
       uJetWash: { value: 0 },
       uIsNight: { value: mission.id === 'skyline' ? 1 : 0 },
+      uIsCanyon: { value: mission.id === 'canyon' ? 1 : 0 },
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
@@ -91,6 +93,7 @@ export function createWater(heightTexture: THREE.DataTexture, mission: MissionDe
       uniform vec3 uJetPos;
       uniform float uJetWash;
       uniform float uIsNight;
+      uniform float uIsCanyon;
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
 
@@ -131,13 +134,26 @@ export function createWater(heightTexture: THREE.DataTexture, mission: MissionDe
         // Night neon harbor shimmer reflections along shoreline in Midnight Skyline
         if (uIsNight > 0.5) {
           float nearCity = exp(-depth * 0.032) * smoothstep(-400.0, 1600.0, p.x);
-          vec3 neon = mix(vec3(0.0, 0.9, 1.0), vec3(0.75, 0.25, 1.0), sin(p.z * 0.008 + uTime * 0.6) * 0.5 + 0.5);
+          vec3 neon = mix(vec3(0.0, 0.9, 1.0), vec3(0.75, 0.25, 1.0), sin(p.y * 0.008 + uTime * 0.6) * 0.5 + 0.5);
           waterCol += neon * nearCity * (0.28 + h0 * 0.45);
         }
 
         float fresnel = 0.025 + 0.975 * pow(1.0 - max(dot(N, V), 0.0), 4.5);
         vec3 R = reflect(-V, N);
         vec3 reflCol = mix(uFogColor * 0.95, uSkyColor * 0.95, pow(clamp(R.y * 1.8, 0.0, 1.0), 0.55));
+        if (uIsCanyon > 0.5) {
+          float riverCenter = sin(p.y * 0.0011) * 420.0 + cos(p.y * 0.00055) * 210.0;
+          vec2 bankUvL = vec2((riverCenter - 560.0) / uTerrainSize + 0.5, p.y / uTerrainSize + 0.5);
+          vec2 bankUvR = vec2((riverCenter + 560.0) / uTerrainSize + 0.5, p.y / uTerrainSize + 0.5);
+          float bankHeight = max(texture2D(uHeightMap, bankUvL).r, texture2D(uHeightMap, bankUvR).r);
+          float cliffAmount = smoothstep(uSeaLevel + 60.0, uSeaLevel + 380.0, bankHeight);
+          float rockTone = noise(vec2(p.y * 0.004, p.x * 0.018 + uTime * 0.025));
+          float rockStrata = smoothstep(0.58, 0.88, sin(p.y * 0.055 + rockTone * 3.2) * 0.5 + 0.5);
+          vec3 canyonReflection = mix(vec3(0.16, 0.055, 0.028), vec3(0.48, 0.19, 0.09), rockTone);
+          canyonReflection = mix(canyonReflection, canyonReflection * vec3(1.25, 1.03, 0.78), rockStrata * 0.42);
+          reflCol = mix(reflCol, canyonReflection, cliffAmount * 0.68);
+          fresnel = max(fresnel, 0.12 + cliffAmount * 0.16);
+        }
         vec3 H = normalize(uSunDir + V);
         float NdotH = max(dot(N, H), 0.0);
         float spec = pow(NdotH, 300.0) * 3.4 + pow(NdotH, 24.0) * 0.22;
@@ -165,6 +181,49 @@ export function createWater(heightTexture: THREE.DataTexture, mission: MissionDe
   mesh.visible = mission.hasWater;
   mesh.frustumCulled = false;
 
+  let riverSurface: THREE.Mesh | null = null;
+  if (mission.id === 'canyon') {
+    const segments = 320;
+    const positions = new Float32Array((segments + 1) * 2 * 3);
+    const uvs = new Float32Array((segments + 1) * 2 * 2);
+    const indices: number[] = [];
+    for (let i = 0; i <= segments; i++) {
+      const z = TERRAIN_SIZE * (0.5 - i / segments);
+      const centerX = canyonCenterX(z);
+      const dxDz = (canyonCenterX(z + 8) - canyonCenterX(z - 8)) / 16;
+      const normalScale = 1 / Math.hypot(1, dxDz);
+      const nx = normalScale;
+      const nz = -dxDz * normalScale;
+      for (let side = 0; side < 2; side++) {
+        const offset = side === 0 ? -240 : 240;
+        const vertex = i * 2 + side;
+        positions[vertex * 3] = centerX + nx * offset;
+        positions[vertex * 3 + 1] = 0;
+        positions[vertex * 3 + 2] = z + nz * offset;
+        uvs[vertex * 2] = side;
+        uvs[vertex * 2 + 1] = i / segments * 35;
+      }
+      if (i < segments) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+
+    const riverGeometry = new THREE.BufferGeometry();
+    riverGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    riverGeometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    riverGeometry.setIndex(indices);
+    riverGeometry.computeVertexNormals();
+    riverSurface = new THREE.Mesh(riverGeometry, mat);
+    riverSurface.position.y = 0.32;
+    riverSurface.frustumCulled = false;
+    riverSurface.renderOrder = 1;
+    mesh.add(riverSurface);
+  }
+
   const update = (
     time: number,
     sunDir: THREE.Vector3,
@@ -187,6 +246,7 @@ export function createWater(heightTexture: THREE.DataTexture, mission: MissionDe
   const dispose = () => {
     geo.dispose();
     mat.dispose();
+    riverSurface?.geometry.dispose();
   };
 
   return { mesh, update, dispose };

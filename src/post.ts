@@ -110,10 +110,11 @@ const CinematicShader = {
       vec3 highlightTint = vec3(1.06, 1.01, 0.93);
       vec3 graded = col * mix(shadowTint, highlightTint, smoothstep(0.15, 0.85, luma));
 
-      // Gentle contrast & vibrance boost
-      graded = mix(vec3(luma), graded, 1.12);
+      // Gentle contrast & restrained vibrance; pure highlights retain a photographic edge.
+      graded = mix(vec3(luma), graded, 1.08);
       graded = max(vec3(0.0), graded);
-      graded = pow(graded, vec3(0.97));
+      graded = pow(graded, vec3(0.98));
+      graded = smoothstep(vec3(-0.025), vec3(1.025), graded);
 
       // Soft cinematic lens vignette
       float vig = smoothstep(1.05, 0.32, edgeDist * 1.12);
@@ -139,7 +140,7 @@ export function createPostPipeline(renderer: THREE.WebGLRenderer, scene: THREE.S
   const composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
 
-  const bloom = new UnrealBloomPass(new THREE.Vector2(width, height), 0.38, 0.58, 0.86);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(width, height), 0.16, 0.42, 0.78);
   composer.addPass(bloom);
 
   const cinematic = new ShaderPass(CinematicShader);

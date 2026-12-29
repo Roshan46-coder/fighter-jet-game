@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { HOME_BASE, type DefenseKind, type MissionDef } from './missions';
 import { createEnemyJet, createWingmanJet } from './jet';
 import { createGlowTexture } from './textures';
+import type { EffectsSystem } from './effects';
 
 export interface LiveDefense {
   id: string;
@@ -48,7 +49,7 @@ export interface LiveWingman {
 }
 
 interface Projectile {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   friendly: boolean;
@@ -60,6 +61,15 @@ interface Projectile {
   life: number;
   damage: number;
   alive: boolean;
+  playerMissile?: boolean;
+  launchDir?: THREE.Vector3;
+  releaseAge?: number;
+  trailTimer?: number;
+  flameOuter?: THREE.Mesh;
+  flameCore?: THREE.Mesh;
+  exhaustGlow?: THREE.Sprite;
+  exhaustLight?: THREE.PointLight;
+  stopSound?: () => void;
 }
 
 interface Flare {
@@ -72,7 +82,13 @@ interface Flare {
 }
 
 interface Explosion {
-  mesh: THREE.Mesh;
+  flash: THREE.Mesh | null;
+  flashMaterial: THREE.MeshBasicMaterial | null;
+  fireball: THREE.Mesh;
+  fireballMaterial: THREE.MeshBasicMaterial;
+  smoke: THREE.Mesh | null;
+  smokeMaterial: THREE.MeshBasicMaterial | null;
+  light: THREE.PointLight | null;
   age: number;
   life: number;
   maxScale: number;
@@ -89,6 +105,8 @@ export interface CombatSnapshot {
   playerHp: number;
   ammo: number;
   missiles: number;
+  missileCooldown: number;
+  missileReady: boolean;
   flares: number;
   lockedTargetId: string | null;
   lockedTargetScreen: { x: number; y: number; dist: number; hpPct: number; label: string; isEnemy: boolean } | null;
@@ -97,6 +115,7 @@ export interface CombatSnapshot {
   baseCaptureProgress: number;
   baseCaptured: boolean;
   wingmenAlive: number;
+  cameraShake: number;
   playerTrail: Array<[number, number]>;
 }
 
@@ -106,8 +125,9 @@ export interface CombatSystem {
   enemies: LiveEnemy[];
   wingmen: LiveWingman[];
   flaresActive: number;
+  canFireMissile: () => boolean;
   fireGun: (muzzlePos: THREE.Vector3, dir: THREE.Vector3) => void;
-  fireMissile: (launchPos: THREE.Vector3, dir: THREE.Vector3) => void;
+  fireMissile: (missile: THREE.Group, dir: THREE.Vector3, playerVel: THREE.Vector3) => boolean;
   deployFlare: (pos: THREE.Vector3, vel: THREE.Vector3) => void;
   rearm: () => void;
   update: (
@@ -199,7 +219,11 @@ function buildDefenseMesh(kind: DefenseKind, glowTex: THREE.Texture): THREE.Grou
   return g;
 }
 
-export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: number) => number): CombatSystem {
+export function createCombat(
+  mission: MissionDef,
+  sampleHeight: (x: number, z: number) => number,
+  effects: EffectsSystem,
+): CombatSystem {
   const group = new THREE.Group();
   const glowTex = createGlowTexture(64);
 
@@ -254,10 +278,15 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
     const waypoints: Array<[number, number, number]> = [];
     for (let point = 0; point < 4; point++) {
       const angle = phase + point * Math.PI / 2;
+      const x = mission.enemyBase.x + Math.cos(angle) * radius;
+      const z = mission.enemyBase.z + Math.sin(angle) * radius;
+      const y = mission.id === 'canyon'
+        ? Math.max(mission.seaLevel + 75, sampleHeight(x, z) + 125)
+        : patrolCenterY + Math.sin(angle * 2) * 65;
       waypoints.push([
-        mission.enemyBase.x + Math.cos(angle) * radius,
-        patrolCenterY + Math.sin(angle * 2) * 65,
-        mission.enemyBase.z + Math.sin(angle) * radius,
+        x,
+        y,
+        z,
       ]);
     }
     const mesh = createEnemyJet(e.model);
@@ -282,7 +311,7 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
     };
   });
 
-  const wingmen: LiveWingman[] = [-1, 1].map((side, i) => {
+  const wingmen: LiveWingman[] = [-1].map((side, i) => {
     const mesh = createWingmanJet();
     group.add(mesh);
     return {
@@ -315,30 +344,98 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
     playerHp = 100;
     ammo = 480;
     missiles = 6;
+    missileCooldown = 0;
     flareCount = 12;
   };
 
   const spawnExplosion = (pos: THREE.Vector3, maxScale: number, color = 0xff7722) => {
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 14, 10),
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.92,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    mesh.position.copy(pos);
-    group.add(mesh);
-    explosions.push({ mesh, age: 0, life: 0.85, maxScale });
+    const geometry = new THREE.SphereGeometry(1, 16, 12);
+    const cinematic = maxScale >= 40;
+    const flashMaterial = cinematic ? new THREE.MeshBasicMaterial({
+      color: 0xffe6a3,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    }) : null;
+    const fireballMaterial = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.86,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const smokeMaterial = cinematic ? new THREE.MeshBasicMaterial({
+      color: 0x34363a,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      toneMapped: false,
+    }) : null;
+    const flash = flashMaterial ? new THREE.Mesh(geometry, flashMaterial) : null;
+    const fireball = new THREE.Mesh(geometry, fireballMaterial);
+    const smoke = smokeMaterial ? new THREE.Mesh(geometry, smokeMaterial) : null;
+    const light = cinematic ? new THREE.PointLight(0xffa04b, 18, maxScale * 5, 2) : null;
+    fireball.position.copy(pos);
+    group.add(fireball);
+    if (flash) {
+      flash.position.copy(pos);
+      group.add(flash);
+    }
+    if (smoke) {
+      smoke.position.copy(pos);
+      group.add(smoke);
+    }
+    if (light) {
+      light.position.copy(pos);
+      group.add(light);
+    }
+    explosions.push({
+      flash,
+      flashMaterial,
+      fireball,
+      fireballMaterial,
+      smoke,
+      smokeMaterial,
+      light,
+      age: 0,
+      life: cinematic ? 1.65 : 0.85,
+      maxScale,
+    });
+  };
+
+  const retireProjectile = (projectile: Projectile) => {
+    projectile.alive = false;
+    projectile.stopSound?.();
+    group.remove(projectile.mesh);
   };
 
   const tracerGeo = new THREE.CylinderGeometry(0.45, 0.45, 16, 6);
   tracerGeo.rotateX(Math.PI / 2);
   const missileGeo = new THREE.CylinderGeometry(0.65, 0.9, 10, 8);
   missileGeo.rotateX(Math.PI / 2);
+  const outerFlameGeo = new THREE.ConeGeometry(0.14, 1.55, 10);
+  outerFlameGeo.rotateX(Math.PI / 2);
+  const coreFlameGeo = new THREE.ConeGeometry(0.075, 1.1, 10);
+  coreFlameGeo.rotateX(Math.PI / 2);
+  const outerFlameMat = new THREE.MeshBasicMaterial({
+    color: 0xff5b16,
+    transparent: true,
+    opacity: 0.82,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const coreFlameMat = new THREE.MeshBasicMaterial({
+    color: 0xfff3cf,
+    transparent: true,
+    opacity: 0.94,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
 
   const fireGun = (muzzlePos: THREE.Vector3, dir: THREE.Vector3) => {
     if (ammo <= 0 || gunCooldown > 0) return;
@@ -368,19 +465,42 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
   let bestEnemy: LiveEnemy | null = null;
   let bestDefense: LiveDefense | null = null;
 
-  const fireMissile = (launchPos: THREE.Vector3, dir: THREE.Vector3) => {
-    if (missiles <= 0 || missileCooldown > 0) return;
+  const canFireMissile = () =>
+    missiles > 0 && missileCooldown <= 0 && Boolean(bestEnemy?.alive || bestDefense?.alive);
+
+  const fireMissile = (mesh: THREE.Group, dir: THREE.Vector3, playerVel: THREE.Vector3): boolean => {
+    if (!canFireMissile()) return false;
     missiles--;
-    missileCooldown = 0.9;
-    const mat = new THREE.MeshBasicMaterial({ color: 0x66f5ff, toneMapped: false });
-    const mesh = new THREE.Mesh(missileGeo, mat);
-    mesh.position.copy(launchPos);
-    mesh.lookAt(launchPos.clone().add(dir));
+    missileCooldown = 1.15;
+    const launchPos = mesh.position.clone();
+    const flameOuter = new THREE.Mesh(outerFlameGeo, outerFlameMat);
+    flameOuter.position.z = 1.85;
+    flameOuter.visible = false;
+    const flameCore = new THREE.Mesh(coreFlameGeo, coreFlameMat);
+    flameCore.position.z = 1.72;
+    flameCore.visible = false;
+    const exhaustGlow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0xff8a38,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    exhaustGlow.position.z = 1.88;
+    exhaustGlow.scale.set(1.35, 1.35, 1);
+    exhaustGlow.visible = false;
+    const exhaustLight = new THREE.PointLight(0xff7426, 0, 42, 2);
+    exhaustLight.position.z = 1.68;
+    mesh.add(flameOuter, flameCore, exhaustGlow, exhaustLight);
     group.add(mesh);
     projectiles.push({
       mesh,
       pos: launchPos.clone(),
-      vel: dir.clone().normalize().multiplyScalar(320),
+      vel: playerVel.clone().addScaledVector(dir.clone().normalize(), 3),
       friendly: true,
       isMissile: true,
       target: null,
@@ -390,7 +510,17 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       life: 9.0,
       damage: 105,
       alive: true,
+      playerMissile: true,
+      launchDir: dir.clone().normalize(),
+      releaseAge: 0,
+      trailTimer: 0,
+      flameOuter,
+      flameCore,
+      exhaustGlow,
+      exhaustLight,
+      stopSound: effects.startMissileSound(),
     });
+    return true;
   };
 
   const deployFlare = (pos: THREE.Vector3, vel: THREE.Vector3) => {
@@ -558,7 +688,7 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
     // Keep two friendly jets in formation and let them engage nearby hostiles.
     const homeDistance = Math.hypot(playerPos.x - HOME_BASE.x, playerPos.z - HOME_BASE.z);
     wingmen.forEach((wingman, i) => {
-      const offset = new THREE.Vector3((i === 0 ? -1 : 1) * 58, 12, 82).applyQuaternion(playerQuat);
+      const offset = new THREE.Vector3((i === 0 ? -1 : 1) * 42, 8, -45).applyQuaternion(playerQuat);
       const formationPos = playerPos.clone().add(offset);
       wingman.pos.lerp(formationPos, Math.min(1, dt * 1.8));
       wingman.vel.copy(playerVel);
@@ -721,25 +851,52 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
 
     // Update projectiles & missiles (check hits and flare decoys!)
     let samIncoming = false;
+    let cameraShake = 0;
     for (const p of projectiles) {
       if (!p.alive) continue;
       p.age += dt;
       if (p.age >= p.life) {
-        p.alive = false;
-        group.remove(p.mesh);
+        retireProjectile(p);
         continue;
       }
 
       if (p.isMissile) {
         if (p.friendly) {
+          p.releaseAge = (p.releaseAge ?? 0) + dt;
+          if (p.playerMissile && p.releaseAge < 0.24) {
+            if (p.launchDir) p.vel.addScaledVector(p.launchDir, 18 * dt);
+            p.vel.y -= 2.5 * dt;
+          }
           const tgt = p.targetEnemy?.alive
             ? p.targetEnemy.pos
             : p.targetDefense?.alive
               ? p.targetDefense.pos
               : null;
-          if (tgt) {
+          if (tgt && (!p.playerMissile || (p.releaseAge ?? 0) >= 0.24)) {
             const want = tgt.clone().sub(p.pos).normalize().multiplyScalar(430);
-            p.vel.lerp(want, Math.min(1, dt * 4.8));
+            p.vel.lerp(want, Math.min(1, dt * (p.playerMissile ? 3.2 : 4.8)));
+          }
+          if (p.playerMissile) {
+            const ignition = THREE.MathUtils.clamp(((p.releaseAge ?? 0) - 0.18) / 0.2, 0, 1);
+            if (p.flameOuter) {
+              p.flameOuter.visible = ignition > 0;
+              p.flameOuter.scale.set(
+                0.82 + Math.sin(p.age * 74) * 0.12,
+                0.82 + Math.sin(p.age * 61) * 0.1,
+                ignition,
+              );
+            }
+            if (p.flameCore) {
+              p.flameCore.visible = ignition > 0;
+              p.flameCore.scale.set(0.78, 0.78, ignition * (0.82 + Math.sin(p.age * 93) * 0.12));
+            }
+            if (p.exhaustGlow) p.exhaustGlow.visible = ignition > 0;
+            if (p.exhaustLight) p.exhaustLight.intensity = ignition * (5.5 + Math.sin(p.age * 58) * 1.4);
+            p.trailTimer = (p.trailTimer ?? 0) + dt;
+            if (ignition > 0 && p.trailTimer >= 0.075) {
+              p.trailTimer = 0;
+              effects.missileTrail(p.pos, p.vel);
+            }
           }
         } else {
           samIncoming = true;
@@ -763,7 +920,20 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
 
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
-      p.mesh.lookAt(p.pos.clone().add(p.vel));
+      p.mesh.lookAt(p.playerMissile ? p.pos.clone().sub(p.vel) : p.pos.clone().add(p.vel));
+
+      if (p.isMissile) {
+        const groundY = Math.max(mission.seaLevel, sampleH(p.pos.x, p.pos.z));
+        if (p.pos.y <= groundY + 0.6) {
+          p.pos.y = groundY + 0.2;
+          retireProjectile(p);
+          spawnExplosion(p.pos, p.playerMissile ? 76 : 48, 0xff8735);
+          effects.missileImpact(p.pos, 1);
+          if (groundY > mission.seaLevel + 0.75) effects.terrainImpact(p.pos, p.playerMissile ? 1.35 : 0.85);
+          cameraShake = Math.max(cameraShake, 0.68);
+          continue;
+        }
+      }
 
       if (p.friendly) {
         // Check hit on enemy jets
@@ -771,13 +941,17 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
           if (!e.alive) continue;
           if (p.pos.distanceTo(e.pos) < (p.isMissile ? 44 : 28)) {
             e.hp -= p.damage;
-            p.alive = false;
-            group.remove(p.mesh);
+            retireProjectile(p);
             spawnExplosion(e.pos, p.isMissile ? 52 : 16, 0xffaa33);
+            if (p.isMissile) {
+              effects.missileImpact(e.pos, 1);
+              cameraShake = Math.max(cameraShake, 0.58);
+            }
             if (e.hp <= 0) {
               e.alive = false;
               e.mesh.visible = false;
               spawnExplosion(e.pos, 95, 0xff5522);
+              cameraShake = Math.max(cameraShake, 0.72);
             }
             break;
           }
@@ -788,14 +962,26 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
             if (!df.alive) continue;
             if (p.pos.distanceTo(df.pos) < (p.isMissile ? 58 : 42)) {
               df.hp -= p.damage;
-              p.alive = false;
-              group.remove(p.mesh);
+              retireProjectile(p);
               spawnExplosion(df.pos, p.isMissile ? 48 : 18, 0xff8822);
+              if (p.isMissile) {
+                effects.missileImpact(df.pos, 1);
+                effects.terrainImpact(
+                  new THREE.Vector3(
+                    df.pos.x,
+                    Math.max(mission.seaLevel, sampleH(df.pos.x, df.pos.z)) + 1,
+                    df.pos.z,
+                  ),
+                  1.15,
+                );
+                cameraShake = Math.max(cameraShake, 0.56);
+              }
               if (df.hp <= 0) {
                 df.alive = false;
                 df.mesh.visible = false;
                 df.ring.visible = false;
                 spawnExplosion(df.pos, 88, 0xff4411);
+                cameraShake = Math.max(cameraShake, 0.7);
               }
               break;
             }
@@ -803,9 +989,12 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
         }
       } else if (!crashed && p.pos.distanceTo(playerPos) < (p.isMissile ? 26 : 16)) {
         playerHp = Math.max(0, playerHp - p.damage);
-        p.alive = false;
-        group.remove(p.mesh);
+        retireProjectile(p);
         spawnExplosion(playerPos, 32, 0xff3322);
+        if (p.isMissile) {
+          effects.missileImpact(playerPos, 0.7);
+          cameraShake = Math.max(cameraShake, 0.7);
+        }
       }
     }
 
@@ -814,14 +1003,30 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       const ex = explosions[i];
       ex.age += dt;
       if (ex.age >= ex.life) {
-        group.remove(ex.mesh);
+        group.remove(ex.fireball);
+        if (ex.flash) group.remove(ex.flash);
+        if (ex.smoke) group.remove(ex.smoke);
+        if (ex.light) group.remove(ex.light);
+        ex.fireball.geometry.dispose();
+        ex.flashMaterial?.dispose();
+        ex.fireballMaterial.dispose();
+        ex.smokeMaterial?.dispose();
         explosions.splice(i, 1);
         continue;
       }
       const t = ex.age / ex.life;
-      const sc = 4 + Math.pow(t, 0.5) * ex.maxScale;
-      ex.mesh.scale.setScalar(sc);
-      (ex.mesh.material as THREE.MeshBasicMaterial).opacity = Math.pow(1 - t, 1.8);
+      const sc = 3 + Math.pow(t, 0.55) * ex.maxScale;
+      ex.fireball.scale.setScalar(sc);
+      ex.fireballMaterial.opacity = Math.pow(1 - t, 1.6);
+      if (ex.flash && ex.flashMaterial) {
+        ex.flash.scale.setScalar(2 + (1 - t) * ex.maxScale * 0.2);
+        ex.flashMaterial.opacity = Math.max(0, 1 - t * 8);
+      }
+      if (ex.smoke && ex.smokeMaterial) {
+        ex.smoke.scale.setScalar(ex.maxScale * (0.18 + t * 0.62));
+        ex.smokeMaterial.opacity = t < 0.16 ? 0 : Math.pow((t - 0.16) / 0.84, 0.7) * (1 - t) * 0.58;
+      }
+      if (ex.light) ex.light.intensity = (1 - t) * (1 - t) * 20;
     }
 
     // Project active lock target into 2D HUD reticle coordinates
@@ -889,6 +1094,8 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       playerHp,
       ammo,
       missiles,
+      missileCooldown,
+      missileReady: canFireMissile(),
       flares: flareCount,
       lockedTargetId: activeTgt?.id ?? null,
       lockedTargetScreen,
@@ -897,6 +1104,7 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       baseCaptureProgress,
       baseCaptured,
       wingmenAlive: wingmen.length,
+      cameraShake,
       playerTrail,
     };
   };
@@ -907,8 +1115,13 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
       .map((p) => ({ x: p.pos.x, z: p.pos.z, friendly: p.friendly, isMissile: p.isMissile }));
 
   const dispose = () => {
+    for (const projectile of projectiles) projectile.stopSound?.();
     tracerGeo.dispose();
     missileGeo.dispose();
+    outerFlameGeo.dispose();
+    coreFlameGeo.dispose();
+    outerFlameMat.dispose();
+    coreFlameMat.dispose();
     glowTex.dispose();
   };
 
@@ -920,6 +1133,7 @@ export function createCombat(mission: MissionDef, sampleHeight: (x: number, z: n
     get flaresActive() {
       return flares.filter((f) => f.alive).length;
     },
+    canFireMissile,
     fireGun,
     fireMissile,
     deployFlare,

@@ -4,7 +4,7 @@ import { HOME_BASE, MISSIONS, type MissionDef } from './missions';
 import { createTerrain, type TerrainData } from './terrain';
 import { createWater, type WaterSystem } from './water';
 import { createSky } from './sky';
-import { createEurofighterJet } from './jet';
+import { createCanyonFighterJet } from './jet';
 import { createEffects } from './effects';
 import { createPostPipeline } from './post';
 import { createCombat, type CombatSystem } from './combat';
@@ -12,10 +12,11 @@ import { TacticalMapRenderer } from './tacticalMap';
 
 const CAMERA_MODES = ['CHASE', 'CLOSE', 'ORBIT', 'COCKPIT', 'FLYBY'] as const;
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.domElement.id = 'gl';
 renderer.domElement.tabIndex = 0;
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const coarsePointer = matchMedia('(pointer: coarse)').matches;
+renderer.setPixelRatio(Math.min(devicePixelRatio, coarsePointer ? 1.25 : 1.75));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -89,7 +90,7 @@ function bakeEnvironment(fogCol: THREE.Color, skyCol: THREE.Color, sunCol: THREE
 const sky = createSky();
 scene.add(sky.dome, sky.cloudLayer);
 
-const jet = createEurofighterJet();
+const jet = createCanyonFighterJet();
 configureShadowMeshes(jet.group);
 scene.add(jet.group);
 
@@ -100,13 +101,12 @@ const post = createPostPipeline(renderer, scene, camera);
 
 // UI elements
 const hud = document.getElementById('hud') as HTMLDivElement;
-const missionsBar = document.getElementById('missions') as HTMLDivElement;
 const objBox = document.getElementById('objbox') as HTMLDivElement;
 const warnEl = document.getElementById('warn') as HTMLDivElement;
 const briefEl = document.getElementById('brief') as HTMLDivElement;
-const radarWrap = document.getElementById('radarWrap') as HTMLDivElement;
 const radarTag = document.getElementById('radarTag') as HTMLSpanElement;
 const radarCanvas = document.getElementById('radar') as HTMLCanvasElement;
+const btnMissile = document.getElementById('btnMissile') as HTMLButtonElement;
 const reticleEl = document.getElementById('reticle') as HTMLDivElement;
 const retHp = reticleEl.querySelector('.hp > div') as HTMLDivElement;
 const retLbl = reticleEl.querySelector('.lbl') as HTMLDivElement;
@@ -131,26 +131,7 @@ const prevQuat = state.quat.clone();
 const camPosSmooth = new THREE.Vector3();
 const camLookSmooth = new THREE.Vector3();
 const flybyOrigin = new THREE.Vector3();
-
-let mapExpanded = false;
-radarWrap.addEventListener('click', () => {
-  mapExpanded = !mapExpanded;
-  radarWrap.classList.toggle('expanded', mapExpanded);
-});
-
-// Build top mission switcher buttons (1–4)
-MISSIONS.forEach((m, idx) => {
-  const b = document.createElement('button');
-  b.className = 'mbtn';
-  b.textContent = `[${idx + 1}] ${m.mapName.toUpperCase()}`;
-  b.addEventListener('click', () => loadMission(idx));
-  missionsBar.appendChild(b);
-});
-
-function updateMissionButtons() {
-  const btns = missionsBar.querySelectorAll('.mbtn');
-  btns.forEach((b, i) => b.classList.toggle('active', i === missionIdx));
-}
+let cameraShake = 0;
 
 function isOnHomeRunway(x: number, z: number): boolean {
   const heading = HOME_BASE.headingDeg * DEG;
@@ -164,8 +145,7 @@ function isOnHomeRunway(x: number, z: number): boolean {
 function loadMission(idx: number) {
   missionIdx = ((idx % MISSIONS.length) + MISSIONS.length) % MISSIONS.length;
   activeMission = MISSIONS[missionIdx];
-  updateMissionButtons();
-
+  camMode = 0;
   // Dispose old theater objects cleanly
   if (terrain) {
     scene.remove(terrain.group);
@@ -201,29 +181,28 @@ function loadMission(idx: number) {
   water = createWater(terrain.heightTexture, activeMission);
   scene.add(water.mesh);
 
-  combat = createCombat(activeMission, terrain.sampleHeight);
+  combat = createCombat(activeMission, terrain.sampleHeight, effects);
   configureShadowMeshes(combat.group);
   scene.add(combat.group);
 
   tacticalMap.bakeBase(activeMission, terrain.heightMap, terrain.footprints);
   radarTag.textContent = `${activeMission.theater} · ${activeMission.missionName.toUpperCase()}`;
-  briefEl.innerHTML = `<b>${activeMission.missionName}</b> — ${activeMission.briefing}<br><b>[SHIFT]</b> Press once to take off · <b>[S/W]</b> Pitch · <b>[G]</b> Gear · <b>[SPACE]</b> Gun · <b>[X]</b> Missile · Capture ${activeMission.enemyBase.label}, then return and land.`;
+  briefEl.innerHTML = '<b>W/S</b> PITCH · <b>A/D</b> ROLL · <b>Q/E</b> YAW · <b>X</b> MISSILE · <b>C</b> CAMERA · <b>R</b> REPLAY';
   outcomeEl.style.display = 'none';
   btnNext.disabled = true;
-  btnNext.textContent = 'LAND TO CONTINUE';
   btnRetry.textContent = 'RELAUNCH [R]';
   missionCaptured = false;
   missionReturned = false;
 
-  const runwayY = terrain.sampleHeight(HOME_BASE.x, HOME_BASE.z + 350);
-  state = createState(runwayY + 2, 0);
-  state.pos.set(HOME_BASE.x, runwayY + 2, HOME_BASE.z + 350);
-  state.gear = true;
-  state.landed = true;
-  state.throttle = 0;
-  state.thrust = 0;
-  state.quat.setFromEuler(new THREE.Euler(0, HOME_BASE.headingDeg * DEG, 0, 'YXZ'));
-  state.vel.set(0, 0, 0);
+  const spawn = activeMission.spawn;
+  const spawnY = Math.max(spawn.y, terrain.sampleHeight(spawn.x, spawn.z) + 150);
+  jet.rearmMissiles();
+  state = createState(spawnY, spawn.speed);
+  state.pos.set(spawn.x, spawnY, spawn.z);
+  state.gear = spawn.gear;
+  state.landed = false;
+  state.quat.setFromEuler(new THREE.Euler(0, spawn.headingDeg * DEG, 0, 'YXZ'));
+  state.vel.set(0, 0, -spawn.speed).applyQuaternion(state.quat);
   prevPos.copy(state.pos);
   prevQuat.copy(state.quat);
   effects.reset();
@@ -234,6 +213,7 @@ function loadMission(idx: number) {
 }
 
 btnRetry.addEventListener('click', () => loadMission(missionIdx));
+btnMissile.addEventListener('click', () => launchMissile());
 btnNext.addEventListener('click', () => {
   if (missionReturned) loadMission(missionIdx + 1);
 });
@@ -241,6 +221,8 @@ btnNext.addEventListener('click', () => {
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
+  const phoneLike = innerWidth < 640 || matchMedia('(pointer: coarse)').matches;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, phoneLike ? 1.25 : 1.75));
   renderer.setSize(innerWidth, innerHeight);
   post.setSize(innerWidth, innerHeight);
 });
@@ -254,8 +236,19 @@ let dragging = false;
 let lastMouseX = 0;
 let lastMouseY = 0;
 
+function launchMissile() {
+  if (!combat || state.crashed || !combat.canFireMissile()) return;
+  const missile = jet.takeMissileStore();
+  if (!missile) return;
+  fwdVec.set(0, 0, -1).applyQuaternion(jetQuatInterp);
+  if (!combat.fireMissile(missile, fwdVec, state.vel)) return;
+  effects.missileLaunch(missile.position, fwdVec);
+  cameraShake = Math.max(cameraShake, 0.16);
+}
+
 renderer.domElement.addEventListener('pointerdown', (e) => {
   renderer.domElement.focus();
+  effects.startFlightAudio();
   dragging = true;
   lastMouseX = e.clientX;
   lastMouseY = e.clientY;
@@ -275,30 +268,19 @@ renderer.domElement.addEventListener('wheel', (e) => {
 
 addEventListener('keydown', (e) => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
+  effects.startFlightAudio();
   keys.add(e.code);
   if (e.repeat) return;
   if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && state.landed) {
     state.throttle = Math.max(state.throttle, 0.9);
   }
-  if (e.code === 'Digit1') loadMission(0);
-  if (e.code === 'Digit2') loadMission(1);
-  if (e.code === 'Digit3') loadMission(2);
-  if (e.code === 'Digit4') loadMission(3);
   if (e.code === 'KeyR') loadMission(missionIdx);
   if (e.code === 'KeyG' && state.pos.y > 3) state.gear = !state.gear;
-  if (e.code === 'KeyM' || e.code === 'Tab') {
-    mapExpanded = !mapExpanded;
-    radarWrap.classList.toggle('expanded', mapExpanded);
-  }
   if (e.code === 'KeyF' && combat && !state.crashed) {
     const tail = new THREE.Vector3(0, -0.5, 4).applyQuaternion(state.quat).add(state.pos);
     combat.deployFlare(tail, state.vel);
   }
-  if ((e.code === 'KeyX' || e.code === 'Enter') && combat && !state.crashed) {
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(state.quat);
-    const launch = state.pos.clone().addScaledVector(fwd, 5).add(new THREE.Vector3(0, -1, 0));
-    combat.fireMissile(launch, fwd);
-  }
+  if (e.code === 'KeyX' || e.code === 'Enter') launchMissile();
   if (e.code === 'KeyC') {
     camMode = (camMode + 1) % CAMERA_MODES.length;
     if (camMode === 4) {
@@ -330,8 +312,10 @@ const cTipR = new THREE.Vector3();
 let last = performance.now();
 let acc = 0;
 let elapsed = 0;
+let qualitySampleTime = 0;
+let qualityFrameCount = 0;
 
-// Start directly in Mission 1: Iron Ridge Canyon (switch anytime with 1–4 or top bar!)
+// Start in the canyon flight scene.
 loadMission(0);
 
 renderer.setAnimationLoop((now: number) => {
@@ -339,6 +323,27 @@ renderer.setAnimationLoop((now: number) => {
   last = now;
   acc += frame;
   elapsed += frame;
+  qualitySampleTime += frame;
+  qualityFrameCount++;
+  if (qualitySampleTime >= 2.5) {
+    const fps = qualityFrameCount / qualitySampleTime;
+    qualitySampleTime = 0;
+    qualityFrameCount = 0;
+    if (fps < 45) {
+      const nextRatio = Math.max(1, renderer.getPixelRatio() - 0.25);
+      if (nextRatio < renderer.getPixelRatio()) {
+        renderer.setPixelRatio(nextRatio);
+        renderer.setSize(innerWidth, innerHeight, false);
+        post.setSize(innerWidth, innerHeight);
+        if (nextRatio <= 1.25) {
+          sunLight.shadow.mapSize.set(1024, 1024);
+          sunLight.shadow.map?.dispose();
+          sunLight.shadow.map = null;
+          sunLight.shadow.updateMatrices(sunLight);
+        }
+      }
+    }
+  }
 
   input.pitch = axis('KeyS', 'KeyW') || axis('ArrowDown', 'ArrowUp');
   input.roll = axis('KeyD', 'KeyA') || axis('ArrowRight', 'ArrowLeft');
@@ -394,6 +399,7 @@ renderer.setAnimationLoop((now: number) => {
             state.mach = 0;
             state.fuel = TUNE.fuel;
             combat?.rearm();
+            jet.rearmMissiles();
             if (missionCaptured) missionReturned = true;
           }
         } else {
@@ -449,24 +455,27 @@ renderer.setAnimationLoop((now: number) => {
   const modeName = CAMERA_MODES[camMode];
 
   if (modeName === 'CHASE' || modeName === 'CLOSE') {
-    const dist = modeName === 'CHASE' ? 23.5 + speedNorm * 6 : 13.5;
-    const height = modeName === 'CHASE' ? 5.6 : 2.9;
+    const dist = modeName === 'CHASE' ? 10.5 + speedNorm * 1.2 : 7.5;
+    const height = modeName === 'CHASE' ? 3.2 : 1.8;
     desiredCamPos
       .copy(jetPosInterp)
       .addScaledVector(fwdVec, -dist)
       .addScaledVector(upVec, height)
       .add(new THREE.Vector3(0, 0.8, 0));
-    desiredLook.copy(jetPosInterp).addScaledVector(fwdVec, 24);
+    desiredLook.copy(jetPosInterp).addScaledVector(fwdVec, modeName === 'CHASE' ? 7 : 5);
     camPosSmooth.lerp(desiredCamPos, 1 - Math.exp(-frame * 7.5));
     camLookSmooth.lerp(desiredLook, 1 - Math.exp(-frame * 11.0));
     const shake = (ab ? 0.08 : 0.015) + Math.max(0, Math.abs(state.g) - 4.5) * 0.03;
+    const rollHeld = THREE.MathUtils.clamp(input.roll * 0.012, -0.012, 0.012);
+    const windNoise = Math.sin(elapsed * 1.7) * 0.02 + Math.sin(elapsed * 2.9 + 1.1) * 0.012;
     camera.position.copy(camPosSmooth).add(
       new THREE.Vector3((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake),
     );
     camera.up.lerp(upVec.clone().lerp(new THREE.Vector3(0, 1, 0), 0.72), 1 - Math.exp(-frame * 4.5)).normalize();
     camera.lookAt(camLookSmooth);
-    camera.fov = THREE.MathUtils.lerp(camera.fov, (modeName === 'CHASE' ? 62 : 56) + speedNorm * 14, 1 - Math.exp(-frame * 4));
+    camera.fov = THREE.MathUtils.lerp(camera.fov, (modeName === 'CHASE' ? 48 : 42) + speedNorm * 7, 1 - Math.exp(-frame * 4));
     camera.updateProjectionMatrix();
+    camera.rotateZ(THREE.MathUtils.clamp(-state.rates.z * 0.003 + rollHeld + windNoise * speedNorm, -0.018, 0.018));
   } else if (modeName === 'ORBIT') {
     camera.position.set(
       jetPosInterp.x + Math.sin(orbitYaw) * Math.cos(orbitPitch) * orbitDist,
@@ -545,6 +554,16 @@ renderer.setAnimationLoop((now: number) => {
       terrain.sampleHeight,
       state.crashed,
     );
+    cameraShake = Math.max(cameraShake, snap.cameraShake);
+    btnMissile.disabled = !snap.missileReady || state.crashed;
+    btnMissile.classList.toggle('ready', snap.missileReady && !state.crashed);
+    btnMissile.textContent = snap.missiles <= 0
+      ? 'MSL EMPTY'
+      : snap.missileReady
+        ? `FIRE ${snap.lockedTargetId ?? 'TARGET'} [X]`
+        : !snap.lockedTargetId
+          ? 'NO TARGET LOCK'
+          : `COOLDOWN ${snap.missileCooldown.toFixed(1)}s`;
     const hdgRad = Math.atan2(fwdVec.x, -fwdVec.z);
     tacticalMap.render(
       elapsed,
@@ -608,7 +627,7 @@ renderer.setAnimationLoop((now: number) => {
       outcomeEl.style.display = 'block';
       outcomeTitle.textContent = 'AIRCRAFT LOST';
       outcomeTitle.style.color = '#ff4b3a';
-      outcomeBody.textContent = `Press R to relaunch ${activeMission.missionName}.`;
+      outcomeBody.textContent = 'Press R to restart the canyon flight.';
     } else if (snap.baseCaptured) {
       outcomeEl.style.display = missionReturned ? 'block' : 'none';
       outcomeTitle.textContent = 'ENEMY BASE CAPTURED';
@@ -634,16 +653,17 @@ renderer.setAnimationLoop((now: number) => {
     // Telemetry HUD
     const hdgDeg = ((hdgRad * 180) / Math.PI + 360) % 360;
     hud.textContent = [
-      `SPD  ${(speed * KT).toFixed(0).padStart(3, ' ')} kt   M ${state.mach.toFixed(2)}`,
-      `ALT  ${state.pos.y.toFixed(0).padStart(4, ' ')} m    HDG ${hdgDeg.toFixed(0).padStart(3, '0')}°`,
-      `AOA  ${state.alpha.toFixed(1).padStart(4, ' ')}°   G ${state.g.toFixed(1)}`,
-      `THR  ${(state.throttle * 100).toFixed(0).padStart(3, ' ')}%${ab ? ' AB' : '   '}  HP ${snap.playerHp}%`,
-      `TGT  ${snap.enemiesAlive}/${snap.enemiesTotal}   SAM/AAA ${snap.defensesTotal - snap.defensesDestroyed}/${snap.defensesTotal}`,
-      `GUN  ${snap.ammo}   MSL ${snap.missiles}   FLR ${snap.flares}   CAM ${modeName}`,
-      `WINGMEN ${snap.wingmenAlive}   BASE ${(snap.baseCaptureProgress * 100).toFixed(0)}%   HOME ${(Math.hypot(jetPosInterp.x - HOME_BASE.x, jetPosInterp.z - HOME_BASE.z) / 1000).toFixed(1)}km`,
+      `SPD ${(speed * KT).toFixed(0)} KT  ·  ALT ${state.pos.y.toFixed(0)} M`,
+      `HDG ${hdgDeg.toFixed(0).padStart(3, '0')}°  ·  ${modeName}`,
+      `MISSILES ${snap.missiles}  ·  ${snap.missileReady ? 'READY' : 'LOCK'}  ·  WINGMAN ${snap.wingmenAlive}`,
     ].join('\n');
   }
 
+  if (cameraShake > 0) {
+    camera.position.x += Math.sin(elapsed * 63) * cameraShake;
+    camera.position.y += Math.sin(elapsed * 79 + 1.4) * cameraShake * 0.62;
+    cameraShake = Math.max(0, cameraShake - frame * 2.4);
+  }
   post.update(elapsed, camera, th.sunDir, sunCol, speedNorm, state.rates.length(), state.g, state.mach);
   post.composer.render();
 });
