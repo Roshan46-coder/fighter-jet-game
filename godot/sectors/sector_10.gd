@@ -6,29 +6,6 @@ const Kit := preload("res://sectors/sector_kit.gd")
 static func build(w, root: Node3D) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 1010
-	var sea_mat: ShaderMaterial = w._flow_material(Color(0.015, 0.12, 0.24), Color(0.46, 0.68, 0.78), 0.32, 0.025)
-
-	# Open ocean plane extending past the flight corridor to the horizon.
-	var ocean := PlaneMesh.new()
-	ocean.size = Vector2(5200.0, 6900.0)
-	var ocean_mesh := MeshInstance3D.new()
-	ocean_mesh.name = "OpenOcean"
-	ocean_mesh.mesh = ocean
-	ocean_mesh.material_override = sea_mat
-	ocean_mesh.position = Vector3(0.0, 0.03, -37330.0)
-	ocean_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(ocean_mesh)
-
-	# Carrier wake trailing behind the fleet flagship at the checkpoint.
-	var wake_quad := PlaneMesh.new()
-	wake_quad.size = Vector2(96.0, 640.0)
-	var carrier_wake := MeshInstance3D.new()
-	carrier_wake.name = "FleetFlagshipWake"
-	carrier_wake.mesh = wake_quad
-	carrier_wake.material_override = w._wake_material()
-	carrier_wake.position = Vector3(0.0, 0.16, -35740.0)
-	carrier_wake.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(carrier_wake)
 
 	# Capital ships and escorts screening the flagship.
 	Kit.make_warship(w, root, "FleetCruiserVanguard", Vector3(-400.0, 0.0, -35490.0), -4.0, "cruiser")
@@ -87,20 +64,20 @@ static func _submarine(w, root: Node3D, pos: Vector3, rot_y: float) -> void:
 	sub.position = pos
 	sub.rotation_degrees.y = rot_y
 	root.add_child(sub)
-	var hull := Color(0.11, 0.13, 0.15)
-	var deck := Color(0.16, 0.18, 0.20)
-	w._pcyl(sub, "SubHull", Vector3(0.0, -0.8, 0.0), 5.6, 88.0, hull, 0.32, 0.5, Vector3(90.0, 0.0, 0.0), -1.0, 20)
-	w._psphere(sub, "SubBow", Vector3(0.0, -0.8, -44.0), 5.6, hull, 0.32, 0.5, Vector3(1.0, 1.0, 2.0), 20)
-	w._mesh_cyl(sub, "SubSternCone", Vector3(0.0, -0.8, 50.0), 5.5, 12.0, w._mat(hull, 0.32, 0.5), Vector3(90.0, 0.0, 0.0), 0.9, 20)
-	w._pbox(sub, "SubDeck", Vector3(0.0, 4.35, 0.0), Vector3(5.2, 0.35, 78.0), deck, 0.25, 0.65)
-	w._pbox(sub, "SubSail", Vector3(0.0, 8.2, -10.0), Vector3(4.4, 7.8, 14.0), hull, 0.3, 0.5)
-	w._pbox(sub, "SubSailBridge", Vector3(0.0, 12.6, -11.0), Vector3(3.2, 1.6, 7.0), deck, 0.3, 0.5)
-	w._pbox(sub, "SubSailPlane", Vector3(0.0, 10.2, -10.0), Vector3(9.0, 0.4, 3.2), deck, 0.25, 0.6)
+	var hull_mat: Material = w._ship_material(Color(0.17, 0.19, 0.21), 0.85)
+	var deck_mat: Material = w._ship_material(Color(0.21, 0.23, 0.25), 0.55)
+	w._pcyl(sub, "SubHull", Vector3(0.0, -0.8, 0.0), 5.6, 88.0, hull_mat, 0.32, 0.5, Vector3(90.0, 0.0, 0.0), -1.0, 20)
+	w._mesh_sphere(sub, "SubBow", Vector3(0.0, -0.8, -44.0), 5.6, hull_mat, Vector3(1.0, 1.0, 2.0), 20)
+	w._mesh_cyl(sub, "SubSternCone", Vector3(0.0, -0.8, 50.0), 5.5, 12.0, hull_mat, Vector3(90.0, 0.0, 0.0), 0.9, 20)
+	w._pbox(sub, "SubDeck", Vector3(0.0, 4.35, 0.0), Vector3(5.2, 0.35, 78.0), deck_mat, 0.25, 0.65)
+	w._pbox(sub, "SubSail", Vector3(0.0, 8.2, -10.0), Vector3(4.4, 7.8, 14.0), hull_mat, 0.3, 0.5)
+	w._pbox(sub, "SubSailBridge", Vector3(0.0, 12.6, -11.0), Vector3(3.2, 1.6, 7.0), deck_mat, 0.3, 0.5)
+	w._pbox(sub, "SubSailPlane", Vector3(0.0, 10.2, -10.0), Vector3(9.0, 0.4, 3.2), deck_mat, 0.25, 0.6)
 	for mast_z in [-13.5, -10.5, -7.0]:
 		w._pbeam(sub, "SubMast", Vector3(0.0, 13.2, mast_z), Vector3(0.0, 20.0 - absf(mast_z + 10.5) * 0.7, mast_z + 0.4), 0.13, w._mat(Color(0.14, 0.16, 0.18), 0.45, 0.45))
-	w._pbox(sub, "SubBowPlane", Vector3(0.0, -0.8, -31.0), Vector3(15.0, 0.42, 3.4), deck, 0.25, 0.6)
-	w._pbox(sub, "SubSternPlane", Vector3(0.0, -0.8, 41.0), Vector3(12.0, 0.42, 3.0), deck, 0.25, 0.6)
-	w._pbox(sub, "SubRudder", Vector3(0.0, 2.4, 45.0), Vector3(0.45, 7.4, 4.2), deck, 0.25, 0.6)
+	w._pbox(sub, "SubBowPlane", Vector3(0.0, -0.8, -31.0), Vector3(15.0, 0.42, 3.4), deck_mat, 0.25, 0.6)
+	w._pbox(sub, "SubSternPlane", Vector3(0.0, -0.8, 41.0), Vector3(12.0, 0.42, 3.0), deck_mat, 0.25, 0.6)
+	w._pbox(sub, "SubRudder", Vector3(0.0, 2.4, 45.0), Vector3(0.45, 7.4, 4.2), deck_mat, 0.25, 0.6)
 	Kit.add_wake(w, sub, 88.0, 11.0, 52.0)
 	w._add_collider(root, pos + Vector3(0.0, 4.0, 0.0), Vector3(12.0, 16.0, 90.0), rot_y)
 

@@ -10,6 +10,18 @@ Open `godot/project.godot` in Godot 4.8 and press **F5**, or run from a terminal
 D:\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64.exe --path D:\fleet-range\godot
 ```
 
+## Graphics quality
+
+Sea, sky, volumetric clouds, mist and haze are handled by `godot/atmosphere.gd`. Three quality tiers scale cloud march steps, cloud noise octaves, cloud light taps and water wave detail:
+
+- **F1**: Low
+- **F2**: Medium
+- **F3**: High (default)
+
+You can also launch with `--quality=low|medium|high` added to the run command. The selected tier is saved to `user://graphics.cfg` when changed in game.
+
+Preview screenshots: [`godot/screenshots/deck.png`](godot/screenshots/deck.png), [`godot/screenshots/500m.png`](godot/screenshots/500m.png), [`godot/screenshots/above_clouds.png`](godot/screenshots/above_clouds.png).
+
 ## Gameplay
 
 - Continuous **38 km corridor** split into **10 streaming sectors** (snowy mountain airfield, glacial pass, dam reservoir, mountain valley and highway pass, forest, military airbase and depots, citadel, coastal city harbor, open ocean naval fleet).
@@ -34,6 +46,7 @@ D:\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64.exe --path D:\fleet-range
 - **C**: Cycle camera (`CHASE` / `COCKPIT` / `ORBIT` / `FREE`)
 - **1–9 / 0**: Fast jump to sector 1–10
 - **R**: Restart flight
+- **F1 / F2 / F3**: Graphics quality Low / Medium / High
 - **F12**: Save screenshot (`godot/stage2-check.png`)
 
 In **ORBIT** and **FREE** cameras: drag mouse to look around, mouse wheel to zoom, `W`/`S` and `Q`/`E` to move, `Shift` for boost. `FREE` camera freezes the aircraft while active.

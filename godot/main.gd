@@ -4,6 +4,7 @@ const JetModel := preload("res://jet_model.gd")
 const CockpitModel := preload("res://cockpit_model.gd")
 const WorldMap := preload("res://world_map.gd")
 const MinimapScript := preload("res://minimap.gd")
+const AtmosphereScript := preload("res://atmosphere.gd")
 
 const AIRSPEED_MIN := 80.0
 const AIRSPEED_MAX := 420.0
@@ -30,7 +31,7 @@ var cockpit_camera: Camera3D
 var orbit_camera: Camera3D
 var free_camera: Camera3D
 var world_environment: WorldEnvironment
-var cloud_group: Node3D
+var atmosphere: Node3D
 var afterburners: Array[Node3D] = []
 var nozzle_glows: Array[Node3D] = []
 var surface_nodes: Dictionary = {}
@@ -94,7 +95,7 @@ func _ready() -> void:
 	_create_crash_effect()
 	_create_snow_wash_effect()
 	_create_landing_guide()
-	_create_clouds()
+	_create_atmosphere()
 	_create_cameras()
 	_create_hud()
 	_create_audio()
@@ -147,42 +148,90 @@ func _add_key_action(action_name: String, keycode: Key) -> void:
 func _create_lighting() -> void:
 	var environment := Environment.new()
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	environment.ambient_light_color = Color(0.50, 0.64, 0.78)
-	environment.ambient_light_energy = 0.42
+	environment.ambient_light_color = Color(0.44, 0.58, 0.76)
+	environment.ambient_light_energy = 0.55
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
-	environment.tonemap_exposure = 0.92
+	environment.tonemap_exposure = 1.0
 	environment.glow_enabled = false
+	environment.adjustment_enabled = true
+	environment.adjustment_contrast = 1.07
+	environment.adjustment_saturation = 1.06
 	environment.fog_enabled = true
-	environment.fog_light_color = Color(0.60, 0.72, 0.80)
-	environment.fog_sun_scatter = 0.20
-	environment.fog_density = 0.000004
-	environment.fog_aerial_perspective = 0.18
+	environment.fog_light_color = AtmosphereScript.HAZE_COLOR
+	environment.fog_sun_scatter = 0.30
+	environment.fog_density = AtmosphereScript.HAZE_DENSITY
+	environment.fog_aerial_perspective = 0.0
+	environment.fog_sky_affect = 0.0
 
 	world_environment = WorldEnvironment.new()
 	world_environment.name = "WorldEnvironment"
 	world_environment.environment = environment
 	add_child(world_environment)
 
+	# One low sun: long soft shadows, a warm glitter path on the sea and lit cloud tops.
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
-	sun.position = Vector3(-220.0, 300.0, -280.0)
-	sun.rotation_degrees = Vector3(-48.0, -38.0, 0.0)
-	sun.light_energy = 3.8
-	sun.light_color = Color(1.0, 0.88, 0.68)
+	sun.position = AtmosphereScript.SUN_DIRECTION * AtmosphereScript.SUN_SCALE
+	sun.light_energy = AtmosphereScript.SUN_ENERGY
+	sun.light_color = AtmosphereScript.SUN_COLOR
 	sun.shadow_enabled = true
-	sun.shadow_bias = 0.035
+	sun.shadow_bias = 0.03
+	sun.light_angular_distance = 1.2
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_split_1 = 0.18
+	sun.directional_shadow_blend_splits = true
+	sun.directional_shadow_max_distance = 420.0
 	add_child(sun)
+	sun.look_at(Vector3.ZERO, Vector3.UP)
 
 
 func _create_sky() -> void:
-	var sky_material := ProceduralSkyMaterial.new()
-	sky_material.sky_top_color = Color(0.055, 0.26, 0.55)
-	sky_material.sky_horizon_color = Color(0.48, 0.70, 0.86)
-	sky_material.ground_bottom_color = Color(0.055, 0.10, 0.14)
-	sky_material.ground_horizon_color = Color(0.36, 0.56, 0.68)
-	sky_material.sun_angle_max = 3.0
-	sky_material.sun_curve = 0.18
-	sky_material.energy_multiplier = 1.20
+	var shader := Shader.new()
+	shader.code = """
+shader_type sky;
+
+uniform vec3 sun_direction = vec3(-0.657, 0.270, -0.704);
+uniform vec3 sun_color : source_color = vec3(1.0, 0.89, 0.74);
+uniform vec3 sky_top : source_color = vec3(0.04, 0.145, 0.36);
+uniform vec3 sky_mid : source_color = vec3(0.15, 0.34, 0.63);
+uniform vec3 sky_horizon : source_color = vec3(0.57, 0.715, 0.86);
+uniform vec3 ground_horizon : source_color = vec3(0.42, 0.55, 0.69);
+uniform vec3 ground_bottom : source_color = vec3(0.05, 0.10, 0.15);
+
+void sky() {
+	vec3 dir = normalize(EYEDIR);
+	vec3 sdir = normalize(sun_direction);
+	float y = dir.y;
+	vec3 col;
+	if (y >= 0.0) {
+		col = mix(sky_horizon, sky_mid, smoothstep(0.0, 0.24, y));
+		col = mix(col, sky_top, smoothstep(0.16, 0.82, y));
+		float sd = max(dot(dir, sdir), 0.0);
+		col += sun_color * (pow(sd, 42.0) * 0.22 + pow(sd, 320.0) * 0.75);
+		vec2 dh = normalize(dir.xz + vec2(0.00001, 0.0));
+		vec2 sh = normalize(sdir.xz);
+		float az = max(dot(dh, sh), 0.0);
+		col += sun_color * pow(az, 5.0) * pow(1.0 - clamp(y, 0.0, 1.0), 9.0) * 0.32;
+		float ang = acos(clamp(dot(dir, sdir), -1.0, 1.0));
+		float disc = 1.0 - smoothstep(0.0072, 0.0098, ang);
+		col += sun_color * disc * 24.0;
+	} else {
+		col = mix(ground_horizon, ground_bottom, smoothstep(0.0, 0.35, -y));
+		float sd = max(dot(dir, sdir), 0.0);
+		col += sun_color * pow(sd, 24.0) * 0.08;
+	}
+	COLOR = col;
+}
+"""
+	var sky_material := ShaderMaterial.new()
+	sky_material.shader = shader
+	sky_material.set_shader_parameter("sun_direction", AtmosphereScript.SUN_DIRECTION.normalized())
+	sky_material.set_shader_parameter("sun_color", AtmosphereScript.SUN_COLOR)
+	sky_material.set_shader_parameter("sky_top", AtmosphereScript.SKY_TOP)
+	sky_material.set_shader_parameter("sky_mid", AtmosphereScript.SKY_MID)
+	sky_material.set_shader_parameter("sky_horizon", AtmosphereScript.SKY_HORIZON)
+	sky_material.set_shader_parameter("ground_horizon", AtmosphereScript.GROUND_HORIZON)
+	sky_material.set_shader_parameter("ground_bottom", AtmosphereScript.GROUND_BOTTOM)
 
 	var sky := Sky.new()
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
@@ -504,26 +553,11 @@ func _create_landing_guide() -> void:
 	carrier.add_child(glide_path)
 
 
-func _create_clouds() -> void:
-	cloud_group = Node3D.new()
-	cloud_group.name = "Clouds"
-	add_child(cloud_group)
-	var texture := _create_cloud_texture()
-	for i in 24:
-		var cloud := Node3D.new()
-		var angle := i * 137.508 * PI / 180.0
-		var radius := 700.0 + (i % 6) * 520.0
-		cloud.position = Vector3(cos(angle) * radius, 220.0 + (i % 8) * 105.0, sin(angle) * radius - 850.0)
-		for j in 5:
-			var puff := Sprite3D.new()
-			puff.texture = texture
-			puff.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-			puff.modulate = Color(1.0, 1.0, 1.0, 0.78)
-			puff.pixel_size = 0.10
-			puff.scale = Vector3(8.5 + j * 1.8, 5.2 + j * 0.9, 1.0)
-			puff.position = Vector3(j * 58.0 - 116.0, (j % 3) * 20.0, (j % 2 - 1) * 18.0)
-			cloud.add_child(puff)
-		cloud_group.add_child(cloud)
+func _create_atmosphere() -> void:
+	atmosphere = AtmosphereScript.new()
+	atmosphere.name = "Atmosphere"
+	add_child(atmosphere)
+	atmosphere.setup(self)
 
 
 func _create_cloud_texture() -> ImageTexture:
@@ -627,7 +661,7 @@ func _create_hud() -> void:
 	minimap.world = world
 	minimap.carrier = carrier
 	minimap.jet = jet
-	minimap.position = Vector2(1024, 152)
+	minimap.position = Vector2(1024, 56)
 	minimap.size = Vector2(232, 462)
 	minimap.custom_minimum_size = Vector2(232, 462)
 	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -991,10 +1025,6 @@ func _physics_process(delta: float) -> void:
 			if cleared >= 0:
 				_show_toast("CHECKPOINT #%02d CLEARED  %s" % [cleared + 1, WorldMap.SECTOR_NAMES[cleared]], 3.4)
 				_update_status()
-	if cloud_group != null:
-		cloud_group.position.x = jet.position.x
-		cloud_group.position.z = jet.position.z
-
 	if toast_timer > 0.0:
 		toast_timer -= delta
 		if toast_timer <= 0.0 and hud_toast != null:

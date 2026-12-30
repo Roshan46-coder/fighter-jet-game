@@ -24,46 +24,40 @@ static func build() -> Node3D:
 
 
 static func _make_materials() -> Dictionary:
-	var camo := StandardMaterial3D.new()
-	camo.albedo_texture = _make_camo_texture()
-	camo.uv1_triplanar = true
-	camo.uv1_scale = Vector3(0.30, 0.30, 0.30)
-	camo.metallic = 0.12
-	camo.roughness = 0.62
-	camo.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var steel := _make_steel_material()
 
 	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.045, 0.05, 0.06)
-	dark.metallic = 0.25
-	dark.roughness = 0.62
+	dark.albedo_color = Color(0.055, 0.06, 0.07)
+	dark.metallic = 0.55
+	dark.roughness = 0.48
 	dark.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var panel_dark := StandardMaterial3D.new()
-	panel_dark.albedo_color = Color(0.23, 0.27, 0.31)
-	panel_dark.metallic = 0.42
-	panel_dark.roughness = 0.46
+	panel_dark.albedo_color = Color(0.30, 0.33, 0.36)
+	panel_dark.metallic = 0.85
+	panel_dark.roughness = 0.34
 	panel_dark.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var glass := StandardMaterial3D.new()
-	glass.albedo_color = Color(0.13, 0.15, 0.10, 0.88)
+	glass.albedo_color = Color(0.13, 0.17, 0.12, 0.80)
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	glass.metallic = 0.62
-	glass.roughness = 0.06
+	glass.metallic = 0.72
+	glass.roughness = 0.05
 	glass.emission_enabled = true
-	glass.emission = Color(0.24, 0.20, 0.08)
-	glass.emission_energy_multiplier = 0.45
+	glass.emission = Color(0.16, 0.22, 0.10)
+	glass.emission_energy_multiplier = 0.35
 	glass.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var nozzle_dark := StandardMaterial3D.new()
-	nozzle_dark.albedo_color = Color(0.20, 0.19, 0.18)
-	nozzle_dark.metallic = 0.82
-	nozzle_dark.roughness = 0.38
+	nozzle_dark.albedo_color = Color(0.16, 0.15, 0.14)
+	nozzle_dark.metallic = 0.88
+	nozzle_dark.roughness = 0.34
 	nozzle_dark.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var nozzle_petal := StandardMaterial3D.new()
-	nozzle_petal.albedo_color = Color(0.40, 0.33, 0.25)
-	nozzle_petal.metallic = 0.86
-	nozzle_petal.roughness = 0.32
+	nozzle_petal.albedo_color = Color(0.42, 0.34, 0.23)
+	nozzle_petal.metallic = 0.90
+	nozzle_petal.roughness = 0.30
 	nozzle_petal.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var exhaust := StandardMaterial3D.new()
@@ -72,14 +66,14 @@ static func _make_materials() -> Dictionary:
 	exhaust.roughness = 0.72
 
 	var missile_body := StandardMaterial3D.new()
-	missile_body.albedo_color = Color(0.76, 0.79, 0.80)
-	missile_body.metallic = 0.32
-	missile_body.roughness = 0.38
+	missile_body.albedo_color = Color(0.64, 0.67, 0.69)
+	missile_body.metallic = 0.82
+	missile_body.roughness = 0.28
 	missile_body.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var missile_dark := StandardMaterial3D.new()
 	missile_dark.albedo_color = Color(0.17, 0.19, 0.22)
-	missile_dark.metallic = 0.45
+	missile_dark.metallic = 0.55
 	missile_dark.roughness = 0.4
 	missile_dark.cull_mode = BaseMaterial3D.CULL_DISABLED
 
@@ -92,7 +86,7 @@ static func _make_materials() -> Dictionary:
 	nozzle_glow.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	return {
-		"camo": camo,
+		"steel": steel,
 		"dark": dark,
 		"panel_dark": panel_dark,
 		"glass": glass,
@@ -103,6 +97,91 @@ static func _make_materials() -> Dictionary:
 		"missile_dark": missile_dark,
 		"nozzle_glow": nozzle_glow,
 	}
+
+
+static func _make_steel_material() -> ShaderMaterial:
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode cull_disabled;
+
+uniform vec3 base_color : source_color = vec3(0.33, 0.36, 0.39);
+
+varying vec3 local_pos;
+varying vec3 local_normal;
+
+float hash21(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise2(vec2 p) {
+	vec2 cell = floor(p);
+	vec2 local = fract(p);
+	local = local * local * (3.0 - 2.0 * local);
+	float a = hash21(cell);
+	float b = hash21(cell + vec2(1.0, 0.0));
+	float c = hash21(cell + vec2(0.0, 1.0));
+	float d = hash21(cell + vec2(1.0, 1.0));
+	return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
+}
+
+void vertex() {
+	local_pos = VERTEX;
+	local_normal = NORMAL;
+}
+
+void fragment() {
+	vec3 p = local_pos;
+	vec3 n = normalize(local_normal);
+	float across = abs(n.y) > abs(n.x) ? p.x : p.y;
+
+	// Brushed grain stretched along the airflow axis.
+	float bristle = noise2(vec2(across * 95.0, p.z * 3.2)) * 0.55
+		+ noise2(vec2(across * 34.0 + 7.3, p.z * 1.6)) * 0.30
+		+ noise2(vec2(across * 210.0, p.z * 7.0)) * 0.15;
+	vec3 albedo = base_color * (0.84 + bristle * 0.20);
+	float rough = 0.30 + bristle * 0.16;
+
+	// Panel seams: ring frames along the fuselage and longitudinal seams.
+	float dz = abs(fract(p.z / 0.95 + 0.5) - 0.5) * 0.95;
+	float da = abs(fract(across / 0.72 + 0.5) - 0.5) * 0.72;
+	float seam_ring = 1.0 - smoothstep(0.0, 0.028, dz);
+	float seam_long = 1.0 - smoothstep(0.0, 0.024, da);
+	float seam = max(seam_ring, seam_long * 0.85);
+	albedo *= 1.0 - seam * 0.56;
+	rough = mix(rough, 0.52, seam);
+
+	// Rivets marching along both sets of panel seams.
+	float rivet_ring = 1.0 - smoothstep(0.011, 0.026, length(vec2(
+		abs(fract(across / 0.22 + 0.5) - 0.5) * 0.22, dz - 0.048)));
+	float rivet_long = 1.0 - smoothstep(0.011, 0.026, length(vec2(
+		abs(fract(p.z / 0.22 + 0.5) - 0.5) * 0.22, da - 0.048)));
+	float rivet = max(rivet_ring, rivet_long);
+	albedo *= 1.0 - rivet * 0.34;
+	rough = mix(rough, 0.48, rivet);
+
+	// Heat staining on the aft nacelles near the nozzles.
+	float rear = smoothstep(3.55, 5.85, p.z);
+	float nozzle_dist = length(vec2(abs(p.x) - 0.95, p.y + 0.10));
+	float near_nozzle = 1.0 - smoothstep(0.32, 0.95, nozzle_dist);
+	float heat = clamp(rear * (0.40 + 0.60 * near_nozzle) * (0.62 + 0.38 * noise2(vec2(p.x * 8.0, p.y * 8.0))), 0.0, 1.0);
+	vec3 straw = vec3(0.64, 0.46, 0.22);
+	vec3 temper_blue = vec3(0.24, 0.27, 0.42);
+	vec3 heat_col = mix(straw, temper_blue, smoothstep(4.65, 5.80, p.z));
+	albedo = mix(albedo, heat_col, heat * 0.58);
+	albedo *= 1.0 - heat * near_nozzle * 0.16;
+	rough = mix(rough, 0.46, heat * 0.6);
+
+	ALBEDO = albedo;
+	METALLIC = 0.90;
+	ROUGHNESS = clamp(rough, 0.12, 0.88);
+	SPECULAR = 0.62;
+}
+"""
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	material.set_shader_parameter("base_color", Color(0.33, 0.36, 0.39))
+	return material
 
 
 static func _create_fuselage(root: Node3D, materials: Dictionary) -> void:
@@ -131,7 +210,7 @@ static func _create_fuselage(root: Node3D, materials: Dictionary) -> void:
 			float(section[4]),
 			24
 		))
-	_add_mesh(root, "Fuselage", _build_loft(rings, true, true), materials["camo"])
+	_add_mesh(root, "Fuselage", _build_loft(rings, true, true), materials["steel"])
 
 	var tail_rings := []
 	for section in [
@@ -148,7 +227,7 @@ static func _create_fuselage(root: Node3D, materials: Dictionary) -> void:
 			float(section[4]),
 			16
 		))
-	_add_mesh(root, "AftSpine", _build_loft(tail_rings, true, true), materials["camo"])
+	_add_mesh(root, "AftSpine", _build_loft(tail_rings, true, true), materials["steel"])
 
 
 static func _create_nacelles(root: Node3D, materials: Dictionary) -> void:
@@ -171,7 +250,7 @@ static func _create_nacelles(root: Node3D, materials: Dictionary) -> void:
 				18
 			))
 		var nacelle_name := "EngineNacelleRight" if side > 0.0 else "EngineNacelleLeft"
-		_add_mesh(root, nacelle_name, _build_loft(rings, true, true), materials["camo"])
+		_add_mesh(root, nacelle_name, _build_loft(rings, true, true), materials["steel"])
 		_create_nozzle(root, side, materials)
 
 
@@ -257,7 +336,7 @@ static func _create_intakes(root: Node3D, materials: Dictionary) -> void:
 				16
 			))
 		var intake_name := "IntakeRight" if side > 0.0 else "IntakeLeft"
-		_add_mesh(root, intake_name, _build_loft(rings, true, true), materials["camo"])
+		_add_mesh(root, intake_name, _build_loft(rings, true, true), materials["steel"])
 
 		var mouth_points := _superellipse_ring(
 			-2.575,
@@ -412,19 +491,19 @@ static func _create_wings(root: Node3D, materials: Dictionary) -> void:
 	var aileron_rows := _control_rows(wing_sections, [2.85, 3.55, 4.30], 0.76, 0.82)
 	for side in [-1.0, 1.0]:
 		var wing_name := "WingRight" if side > 0.0 else "WingLeft"
-		_add_mesh(root, wing_name, _mesh_from_rows(main_rows, side), materials["camo"])
+		_add_mesh(root, wing_name, _mesh_from_rows(main_rows, side), materials["steel"])
 
 		var flap_start := _wing_sample(wing_sections, 1.05)
 		var flap_chord := float(flap_start["te"]) - float(flap_start["le"])
 		var flap_pivot := Vector3(side * 1.05, float(flap_start["y"]), float(flap_start["te"]) - flap_chord * 0.24)
 		var flap_name := "FlapRight" if side > 0.0 else "FlapLeft"
-		_hinged_surface(root, flap_name, flap_pivot, _mesh_from_rows(flap_rows, side), materials["camo"])
+		_hinged_surface(root, flap_name, flap_pivot, _mesh_from_rows(flap_rows, side), materials["steel"])
 
 		var ail_start := _wing_sample(wing_sections, 2.85)
 		var ail_chord := float(ail_start["te"]) - float(ail_start["le"])
 		var ail_pivot := Vector3(side * 2.85, float(ail_start["y"]), float(ail_start["te"]) - ail_chord * 0.24)
 		var ail_name := "AileronRight" if side > 0.0 else "AileronLeft"
-		_hinged_surface(root, ail_name, ail_pivot, _mesh_from_rows(aileron_rows, side), materials["camo"])
+		_hinged_surface(root, ail_name, ail_pivot, _mesh_from_rows(aileron_rows, side), materials["steel"])
 
 
 static func _create_tail_surfaces(root: Node3D, materials: Dictionary) -> void:
@@ -435,7 +514,7 @@ static func _create_tail_surfaces(root: Node3D, materials: Dictionary) -> void:
 	]
 	for side in [-1.0, 1.0]:
 		var pivot_pos := Vector3(side * 0.72, -0.16, 4.56)
-		var pivot := _hinged_surface(root, "TailplaneRight" if side > 0.0 else "TailplaneLeft", pivot_pos, _mesh_from_rows(stabilator_sections, side), materials["camo"])
+		var pivot := _hinged_surface(root, "TailplaneRight" if side > 0.0 else "TailplaneLeft", pivot_pos, _mesh_from_rows(stabilator_sections, side), materials["steel"])
 		pivot.set_meta("is_tailplane", true)
 
 	var fin_sections := [
@@ -456,7 +535,7 @@ static func _create_tail_surfaces(root: Node3D, materials: Dictionary) -> void:
 		fin.position = Vector3(side * 0.86, 0.28, 0.0)
 		fin.rotation_degrees.z = 90.0 - side * 22.0
 		root.add_child(fin)
-		_add_mesh(fin, "FinSkin", _build_wing_mesh(fin_main_rows), materials["camo"])
+		_add_mesh(fin, "FinSkin", _build_wing_mesh(fin_main_rows), materials["steel"])
 		_add_tail_number(fin, 0.082, Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, 1.0))
 		_add_tail_number(fin, -0.082, Vector3(0.0, -1.0, 0.0), Vector3(0.0, 0.0, -1.0))
 		var base := _wing_sample(fin_sections, 0.0)
@@ -464,7 +543,7 @@ static func _create_tail_surfaces(root: Node3D, materials: Dictionary) -> void:
 		var hinge_z := float(base["le"]) + base_chord * 0.80
 		var rudder_pivot := Vector3(0.0, 0.0, hinge_z)
 		var rudder_name := "RudderRight" if side > 0.0 else "RudderLeft"
-		_hinged_surface(fin, rudder_name, rudder_pivot, _build_wing_mesh(rudder_rows), materials["camo"])
+		_hinged_surface(fin, rudder_name, rudder_pivot, _build_wing_mesh(rudder_rows), materials["steel"])
 
 
 static func _add_tail_number(fin: Node3D, surface_offset: float, z_axis: Vector3, x_axis: Vector3) -> void:
@@ -517,7 +596,7 @@ static func _create_wing_stores(root: Node3D, materials: Dictionary) -> void:
 			pylon_mesh.size = Vector3(0.085, pylon_height, 0.72)
 			pylon.mesh = pylon_mesh
 			pylon.position = Vector3(store_x, (pylon_top + pylon_bottom) * 0.5, float(store["pylon_z"]))
-			pylon.material_override = materials["camo"]
+			pylon.material_override = materials["steel"]
 			root.add_child(pylon)
 
 			if float(store["x"]) > 4.0:

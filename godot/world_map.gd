@@ -70,6 +70,8 @@ var radar_spinner: Node3D
 var aaa_turrets: Array[Node3D] = []
 var aaa_lane_materials: Array[StandardMaterial3D] = []
 var _materials: Dictionary = {}
+var _ocean_materials: Array[ShaderMaterial] = []
+var wake_sources: Array = []
 var _terrain_material: ShaderMaterial
 var _foliage_material: ShaderMaterial
 var _glass_outer_material: ShaderMaterial
@@ -82,6 +84,8 @@ var _pulse_time := 0.0
 
 func build() -> void:
 	_materials.clear()
+	_ocean_materials.clear()
+	wake_sources.clear()
 	colliders.clear()
 	reached.clear()
 	for i in SECTOR_COUNT:
@@ -383,7 +387,9 @@ shader_type spatial;
 render_mode cull_disabled;
 
 float hash21(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
 float noise2(vec2 p) {
@@ -571,14 +577,261 @@ void fragment() {
 	return material
 
 
-func _wake_material() -> ShaderMaterial:
-	var key := "wake_shader"
+func _ocean_material(deep: Color, shallow: Color, foam: Color, speed: float = 0.35, emission: float = 0.0) -> ShaderMaterial:
+	var key := "ocean:%s:%s:%s:%.2f:%.3f" % [deep.to_html(), shallow.to_html(), foam.to_html(), speed, emission]
 	if _materials.has(key):
 		return _materials[key]
 	var shader := Shader.new()
 	shader.code = """
 shader_type spatial;
-render_mode blend_mix, cull_disabled, depth_draw_never, unshaded;
+render_mode cull_disabled, unshaded, fog_disabled;
+
+uniform vec3 deep_color : source_color = vec3(0.012, 0.095, 0.128);
+uniform vec3 shallow_color : source_color = vec3(0.065, 0.34, 0.36);
+uniform vec3 foam_color : source_color = vec3(0.88, 0.93, 0.95);
+uniform vec3 horizon_color : source_color = vec3(0.57, 0.715, 0.86);
+uniform vec3 zenith_color : source_color = vec3(0.04, 0.145, 0.36);
+uniform vec3 sun_color : source_color = vec3(1.0, 0.89, 0.74);
+uniform vec3 sun_direction = vec3(-0.657, 0.270, -0.704);
+uniform vec3 haze_color : source_color = vec3(0.57, 0.715, 0.86);
+uniform float haze_density = 0.000032;
+uniform float wave_speed = 0.35;
+uniform float emission_energy = 0.0;
+uniform float wave_displacement = 0.0;
+uniform float zone_max_z = 1000000.0;
+uniform int water_quality = 2;
+uniform int ship_count = 0;
+uniform vec4 ship_a[16];
+uniform vec4 ship_b[16];
+
+varying vec3 world_pos;
+
+float hash21(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+float noise2(vec2 p) {
+	vec2 cell = floor(p);
+	vec2 local = fract(p);
+	local = local * local * (3.0 - 2.0 * local);
+	float a = hash21(cell);
+	float b = hash21(cell + vec2(1.0, 0.0));
+	float c = hash21(cell + vec2(0.0, 1.0));
+	float d = hash21(cell + vec2(1.0, 1.0));
+	return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
+}
+
+vec2 warp(vec2 p, float t) {
+	return p + vec2(sin(p.y * 0.011 + t * 0.60), cos(p.x * 0.013 - t * 0.48)) * 14.0
+		+ vec2(sin(p.y * 0.045 - t * 0.90), cos(p.x * 0.052 + t * 0.80)) * 3.5;
+}
+
+float patch_amp(vec2 p) {
+	float a = 0.55 + 0.50 * noise2(p * 0.011 + vec2(3.1, 7.7)) + 0.35 * noise2(p * 0.037 + vec2(11.0, 2.0));
+	return clamp(a, 0.35, 1.25);
+}
+
+float swell_h(vec2 p, vec2 dir, float k, float amp, float w, float t) {
+	return amp * sin(dot(p, dir) * k + t * w);
+}
+
+vec2 swell_s(vec2 p, vec2 dir, float k, float amp, float w, float t) {
+	return dir * (amp * k * cos(dot(p, dir) * k + t * w));
+}
+
+float swell_height(vec2 p, float t) {
+	vec2 wp = warp(p, t);
+	float patch = patch_amp(p);
+	float h = 0.0;
+	h += swell_h(wp, normalize(vec2(0.86, 0.51)), 0.040, 0.90, 0.63, t);
+	h += swell_h(wp, normalize(vec2(-0.42, 0.90)), 0.029, 1.00, 0.53, t + 1.7) * (0.62 + 0.38 * patch);
+	h += swell_h(wp, normalize(vec2(0.25, -0.97)), 0.056, 0.58, 0.74, t + 4.1);
+	h += swell_h(wp, normalize(vec2(-0.93, -0.37)), 0.078, 0.42, 0.87, t + 2.3) * patch;
+	h += swell_h(wp, normalize(vec2(0.68, 0.73)), 0.165, 0.22, 1.27, t + 0.6) * patch;
+	return h;
+}
+
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	if (wave_displacement > 0.001) {
+		float cam_dist = length(wp.xz - (INV_VIEW_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xz);
+		float env = 1.0 / (1.0 + cam_dist * 0.0018);
+		float t = TIME * wave_speed * 3.0;
+		VERTEX.y += swell_height(wp.xz, t) * env * wave_displacement;
+	}
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	if (world_pos.z > zone_max_z) {
+		discard;
+	}
+	vec3 cam = CAMERA_POSITION_WORLD;
+	vec3 to_cam = cam - world_pos;
+	float dist = length(to_cam);
+	vec3 view_dir = to_cam / max(dist, 0.001);
+	vec2 p = world_pos.xz;
+	float t = TIME * wave_speed * 3.0;
+	vec2 wp = warp(p, t);
+	float patch = patch_amp(p);
+
+	float f_s = 1.0 / (1.0 + dist * 0.00016);
+	float f_h = 1.0 / (1.0 + dist * 0.00008);
+
+	vec2 slope = vec2(0.0);
+	float height = 0.0;
+	vec2 d1 = normalize(vec2(0.86, 0.51));
+	slope += swell_s(wp, d1, 0.040, 0.90, 0.63, t) * f_s;
+	height += swell_h(wp, d1, 0.040, 0.90, 0.63, t) * f_h;
+	vec2 d2 = normalize(vec2(-0.42, 0.90));
+	float p2 = 0.62 + 0.38 * patch;
+	slope += swell_s(wp, d2, 0.029, 1.00, 0.53, t + 1.7) * f_s * p2;
+	height += swell_h(wp, d2, 0.029, 1.00, 0.53, t + 1.7) * f_h * p2;
+	vec2 d3 = normalize(vec2(0.25, -0.97));
+	slope += swell_s(wp, d3, 0.056, 0.58, 0.74, t + 4.1) * f_s;
+	height += swell_h(wp, d3, 0.056, 0.58, 0.74, t + 4.1) * f_h;
+	vec2 d4 = normalize(vec2(-0.93, -0.37));
+	slope += swell_s(wp, d4, 0.078, 0.42, 0.87, t + 2.3) * f_s * patch;
+	height += swell_h(wp, d4, 0.078, 0.42, 0.87, t + 2.3) * f_h * patch;
+
+	vec2 d5 = normalize(vec2(0.68, 0.73));
+	slope += swell_s(wp, d5, 0.165, 0.22, 1.27, t + 0.6) * f_s * patch;
+	height += swell_h(wp, d5, 0.165, 0.22, 1.27, t + 0.6) * f_h * patch;
+
+	vec2 d6 = normalize(vec2(-0.80, 0.60));
+	vec2 d7 = normalize(vec2(0.94, -0.34));
+	float f_m = 1.0 / (1.0 + dist * 0.00065);
+	slope += swell_s(wp, d6, 0.245, 0.16, 1.55, t + 3.3) * f_m * patch;
+	slope += swell_s(wp, d7, 0.360, 0.10, 1.88, t + 5.2) * f_m * patch;
+	height += swell_h(wp, d6, 0.245, 0.16, 1.55, t + 3.3) * f_h * patch;
+
+	// Fine wind ripples with a slow drift and a high-frequency warp.
+	float f_f = 1.0 / (1.0 + dist * 0.0045);
+	vec2 cp = p + vec2(sin(p.y * 0.13 + t * 1.1), cos(p.x * 0.11 - t * 0.9)) * 1.6;
+	slope += swell_s(cp, normalize(vec2(0.68, 0.73)), 0.78, 0.032, 2.77, t + 1.1) * f_f * patch;
+	slope += swell_s(cp, normalize(vec2(-0.80, 0.60)), 1.25, 0.019, 3.50, t + 2.7) * f_f * patch;
+	slope += swell_s(cp, normalize(vec2(0.94, -0.34)), 1.90, 0.010, 4.32, t + 0.3) * f_f * patch;
+	if (water_quality >= 2) {
+		slope += swell_s(cp, normalize(vec2(0.33, 0.94)), 2.90, 0.006, 5.33, t + 4.4) * f_f * patch;
+		slope += swell_s(cp, normalize(vec2(-0.60, -0.80)), 4.10, 0.004, 6.34, t + 2.9) * f_f * patch;
+		vec2 q = p * 0.48 + vec2(t * 0.85, -t * 0.60);
+		float e = 0.35;
+		float n0 = noise2(q);
+		vec2 ng = vec2(noise2(q + vec2(e, 0.0)) - n0, noise2(q + vec2(0.0, e)) - n0) / e;
+		slope += ng * 0.055 * f_f * patch;
+	}
+	vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
+	float ndv = clamp(dot(n, view_dir), 0.0, 1.0);
+	float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+	vec3 sun_dir = normalize(sun_direction);
+	float ndl = max(dot(n, sun_dir), 0.0);
+	float wave_energy = clamp(length(slope) * 1.25, 0.0, 1.0);
+
+	// Deep water body with translucent teal lift on crests facing the sun.
+	float crest = smoothstep(0.22, 0.95, wave_energy);
+	float hlift = smoothstep(-0.8, 1.9, height);
+	vec3 body = mix(deep_color, shallow_color, clamp(0.10 + crest * 0.62 + hlift * 0.28, 0.0, 1.0));
+	body *= 0.68 + 0.46 * ndl;
+	body += shallow_color * (0.07 + crest * 0.24) * (0.35 + 0.65 * ndl);
+
+	// Sky reflection: pale at grazing angles, deeper blue overhead.
+	vec3 refl = reflect(-view_dir, n);
+	float up = clamp(refl.y, 0.0, 1.0);
+	vec3 sky_ref = mix(horizon_color, zenith_color, pow(up, 0.42));
+	float sdot = max(dot(refl, sun_dir), 0.0);
+	sky_ref += sun_color * (pow(sdot, 180.0) * 0.75 + pow(sdot, 22.0) * 0.10);
+	vec3 col = mix(body, sky_ref, fresnel);
+
+	// Sun glitter: a broad warm sheen plus tight sparkling facets.
+	vec3 half_dir = normalize(view_dir + sun_dir);
+	float ndh = max(dot(n, half_dir), 0.0);
+	float spark = 0.50 + 0.95 * noise2(p * 1.7 + vec2(t * 2.1, -t * 1.4));
+	float glint = pow(ndh, 320.0) * 2.6 * spark + pow(ndh, 72.0) * 0.40 + pow(ndh, 16.0) * 0.055;
+	float glint_fade = 1.0 / (1.0 + dist * 0.0011);
+	col += sun_color * glint * (0.35 + 0.65 * fresnel) * (0.35 + 0.65 * glint_fade);
+
+	// Sparse whitecaps on steep crests.
+	float cap_noise = noise2(p * 0.37 + vec2(t * 0.35, -t * 0.22)) * 0.65 + noise2(p * 1.13 + vec2(-t * 0.5, t * 0.4)) * 0.35;
+	float cap_crest = smoothstep(0.42, 0.80, height / 1.6) * smoothstep(0.45, 0.72, wave_energy);
+	float cap = smoothstep(0.30, 0.72, cap_crest * (0.35 + 0.95 * cap_noise));
+	cap *= 1.0 - smoothstep(2200.0, 6500.0, dist);
+	float foam = cap * 0.62;
+
+	// Hull waterline foam and trailing wakes for the fleet.
+	for (int i = 0; i < 16; i++) {
+		if (i >= ship_count) { break; }
+		vec4 a = ship_a[i];
+		vec4 b = ship_b[i];
+		vec2 rel = p - a.xy;
+		vec2 fwd = a.zw;
+		float reach = b.x * 6.5 + 150.0;
+		float max_r = reach + b.x + 6.0;
+		if (dot(rel, rel) > max_r * max_r) { continue; }
+		float along = dot(rel, fwd);
+		float side = dot(rel, vec2(-fwd.y, fwd.x));
+		float strength = b.z;
+		float e = length(vec2(along / (b.x * 1.04 + 3.0), side / (b.y * 1.08 + 1.2)));
+		float lap = noise2(p * 0.55 + vec2(t * 0.6, -t * 0.4));
+		float collar = (1.0 - smoothstep(1.03, 1.32, e)) * (0.35 + 0.65 * lap);
+		float age = -b.x - along;
+		float wake_foam = 0.0;
+		if (age > -2.0 && age < reach) {
+			float age_c = max(age, 0.0);
+			float spread = b.y * 0.55 + age_c * 0.105;
+			float arm_w = 1.6 + age_c * 0.020;
+			float arm = exp(-pow((abs(side) - spread) / arm_w, 2.0));
+			float core_w = b.y * 0.62 + age_c * 0.045;
+			float core = (1.0 - smoothstep(0.0, core_w, abs(side))) * exp(-age_c / (b.x * 1.1 + 45.0));
+			vec2 nq = vec2(side * 0.09, age_c * 0.035 - t * 0.85);
+			float wn = noise2(nq) * 0.58 + noise2(nq * 2.7 + vec2(5.3, 1.9 - t * 0.55)) * 0.42;
+			float fine = noise2(nq * 6.5 + vec2(1.7, 3.1 - t * 1.3));
+			float patchy = smoothstep(0.30, 0.72, wn) * (0.45 + 0.55 * smoothstep(0.25, 0.75, fine));
+			float fade = smoothstep(-2.0, 6.0, age) * (1.0 - smoothstep(reach * 0.35, reach * 0.95, age_c));
+			wake_foam = clamp((arm * (0.20 + 0.42 * patchy) + core * (0.30 + 0.42 * wn)) * strength, 0.0, 0.80) * fade;
+		}
+		foam = max(foam, max(collar * strength, wake_foam));
+	}
+	foam = clamp(foam, 0.0, 1.0);
+	vec3 foam_col = foam_color * (0.62 + 0.32 * ndl);
+	col = mix(col, foam_col, foam);
+
+	// Distance haze matching the environment fog and sky horizon.
+	vec3 rd = -view_dir;
+	float haze = 1.0 - exp(-dist * haze_density);
+	float sun_az = pow(max(dot(rd, sun_dir), 0.0), 6.0);
+	vec3 hz = mix(haze_color, mix(haze_color, sun_color, 0.55), sun_az * 0.6);
+	col = mix(col, hz, haze);
+
+	ALBEDO = col * (1.0 + emission_energy);
+}
+"""
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	material.set_shader_parameter("deep_color", deep)
+	material.set_shader_parameter("shallow_color", shallow)
+	material.set_shader_parameter("foam_color", foam)
+	material.set_shader_parameter("wave_speed", speed)
+	material.set_shader_parameter("emission_energy", emission)
+	_ocean_materials.append(material)
+	_materials[key] = material
+	return material
+
+
+func _ship_material(paint: Color, rust_strength: float = 1.0) -> ShaderMaterial:
+	var key := "ship:%s:%.2f" % [paint.to_html(), rust_strength]
+	if _materials.has(key):
+		return _materials[key]
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+
+uniform vec3 paint_color : source_color = vec3(0.42, 0.46, 0.48);
+uniform float rust_strength = 1.0;
+
+varying vec3 world_pos;
+varying vec3 world_normal;
 
 float hash21(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -595,20 +848,65 @@ float noise2(vec2 p) {
 	return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
 }
 
+void vertex() {
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+
 void fragment() {
-	float along = UV.y;
-	float across = abs(UV.x - 0.5) * 2.0;
-	float spread = 0.18 + along * 0.78;
-	float center_wake = 1.0 - smoothstep(0.0, spread, across);
-	float n = noise2(vec2(UV.x * 11.0, UV.y * 34.0 - TIME * 0.65));
-	float streak = smoothstep(0.35, 0.85, center_wake * 0.82 + n * 0.38);
-	float fade = smoothstep(0.0, 0.07, along) * (1.0 - smoothstep(0.72, 1.0, along));
-	ALBEDO = vec3(0.85, 0.94, 0.98);
-	ALPHA = clamp(streak * fade * 0.7, 0.0, 0.72);
+	vec3 p = world_pos;
+	vec3 n = normalize(world_normal);
+	float horizontal = smoothstep(0.55, 0.8, abs(n.y));
+	float along = abs(n.x) > abs(n.z) ? p.z : p.x;
+	float height = p.y;
+
+	// Uneven sun-bleached paint.
+	float patina = noise2(vec2(along * 0.33, height * 0.85)) * 0.6
+		+ noise2(vec2(along * 1.05 + 5.0, height * 2.4)) * 0.4;
+	vec3 albedo = paint_color * (0.82 + patina * 0.32);
+
+	// Welded plate seams and rivet rows.
+	float seam_v = 1.0 - smoothstep(0.0, 0.05, abs(fract(along / 4.6 + 0.5) - 0.5) * 4.6);
+	float seam_h = 1.0 - smoothstep(0.0, 0.045, abs(fract(height / 2.3 + 0.5) - 0.5) * 2.3);
+	float vertical_mask = 1.0 - horizontal * 0.80;
+	float seams = max(seam_v * 0.85, seam_h * 0.65) * vertical_mask;
+	float rivet_x = abs(fract(along / 0.42 + 0.5) - 0.5) * 0.42;
+	float rivet_y = abs(fract(height / 2.3 + 0.5) - 0.5) * 2.3 - 0.11;
+	float rivet = (1.0 - smoothstep(0.032, 0.065, length(vec2(rivet_x, rivet_y)))) * vertical_mask;
+	albedo *= 1.0 - seams * 0.30 - rivet * 0.22;
+
+	// Salt crust streaks running down from the upper decks.
+	float salt_n = noise2(vec2(along * 1.7 + 11.0, height * 0.11));
+	float salt = smoothstep(0.58, 0.85, salt_n) * (1.0 - horizontal * 0.7)
+		* smoothstep(3.0, 9.0, height) * (1.0 - smoothstep(17.0, 26.0, height));
+	albedo = mix(albedo, vec3(0.64, 0.68, 0.69), salt * 0.24 * rust_strength);
+
+	// Muted rust band along the waterline with irregular streaks bleeding upward.
+	float wet_band = 1.0 - smoothstep(0.55, 2.3, height);
+	float streak = noise2(vec2(along * 1.9, height * 0.24)) * 0.6
+		+ noise2(vec2(along * 5.2 + 2.0, height * 0.5)) * 0.4;
+	float patch_mask = smoothstep(0.34, 0.68, noise2(vec2(along * 0.42, 4.0)));
+	float streak_up = smoothstep(0.60, 0.86, streak) * (1.0 - smoothstep(0.8, 5.8, height)) * patch_mask;
+	float rust = clamp(wet_band * (0.25 + 0.75 * streak) * 0.70 + streak_up * 0.55, 0.0, 1.0);
+	rust = clamp(rust * rust_strength * 0.72, 0.0, 1.0) * (1.0 - horizontal * 0.6);
+	vec3 rust_col = mix(vec3(0.165, 0.075, 0.038), vec3(0.27, 0.125, 0.06),
+		noise2(vec2(along * 5.5, height * 1.9)));
+	albedo = mix(albedo, rust_col, rust);
+
+	// Dark boot-topping stripe at the waterline.
+	float boot = (1.0 - smoothstep(0.72, 0.95, height)) * (1.0 - horizontal);
+	albedo = mix(albedo, vec3(0.028, 0.032, 0.038), boot * 0.88);
+
+	ALBEDO = albedo;
+	METALLIC = 0.12 * (1.0 - rust);
+	ROUGHNESS = clamp(0.72 + patina * 0.16 + rust * 0.14 - salt * 0.05, 0.46, 0.96);
+	SPECULAR = 0.32;
 }
 """
 	var material := ShaderMaterial.new()
 	material.shader = shader
+	material.set_shader_parameter("paint_color", paint)
+	material.set_shader_parameter("rust_strength", rust_strength)
 	_materials[key] = material
 	return material
 

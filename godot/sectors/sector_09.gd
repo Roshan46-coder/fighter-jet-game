@@ -12,7 +12,7 @@ static func build(w, root: Node3D) -> void:
 	var stone := Color(0.55, 0.53, 0.47)
 
 	# Harbor water filling the bay beyond the sea wall.
-	var sea_mat: ShaderMaterial = w._flow_material(Color(0.022, 0.17, 0.29), Color(0.62, 0.80, 0.88), 0.22, 0.03)
+	var sea_mat: ShaderMaterial = w._ocean_material(Color(0.018, 0.10, 0.21), Color(0.06, 0.25, 0.35), Color(0.76, 0.85, 0.89), 0.22, 0.0)
 	var sea := PlaneMesh.new()
 	sea.size = Vector2(1800.0, 770.0)
 	var sea_mesh := MeshInstance3D.new()
