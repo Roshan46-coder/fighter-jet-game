@@ -358,6 +358,20 @@ func terrain_color(x: float, z: float, height: float, dhdx: float, dhdz: float) 
 	return Color(maxf(snow_rock, 0.0), maxf(veg, 0.0), maxf(ice, 0.0), maxf(rock, 0.001))
 
 
+func snow_at(x: float, z: float) -> float:
+	if z < -34050.0:
+		return 0.0
+	var height := get_height(x, z)
+	if height < -10.0:
+		return 0.0
+	var eps := 6.0
+	var dhdx := (get_height(x + eps, z) - get_height(x - eps, z)) / (2.0 * eps)
+	var dhdz := (get_height(x, z + eps) - get_height(x, z - eps)) / (2.0 * eps)
+	var mask := terrain_color(x, z, height, dhdx, dhdz)
+	var total := maxf(mask.r + mask.g + mask.b + mask.a, 0.001)
+	return clampf(mask.r / total, 0.0, 1.0)
+
+
 # ---------------------------------------------------------------------------
 # Shaders
 # ---------------------------------------------------------------------------

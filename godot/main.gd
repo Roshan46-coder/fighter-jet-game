@@ -9,6 +9,14 @@ const AIRSPEED_MIN := 80.0
 const AIRSPEED_MAX := 420.0
 const CARRIER_DECK_TOP := 8.0
 const CAMERA_NAMES := ["CHASE", "COCKPIT", "ORBIT", "FREE"]
+const POINT_ROLL_STEP := PI * 0.5
+const POINT_ROLL_SPEED := 10.0
+const GRAVITY_TRADE := 75.0
+const AIRSPEED_FLOOR := 40.0
+const AIRSPEED_CEILING := 520.0
+const OVERSPEED_DRAG := 14.0
+const COORDINATED_TURN_G := 150.0
+const COORDINATED_TURN_MAX := 1.4
 
 var world
 var minimap
@@ -28,6 +36,8 @@ var nozzle_glows: Array[Node3D] = []
 var surface_nodes: Dictionary = {}
 var exterior_cockpit_nodes: Array[Node3D] = []
 var crash_particles: GPUParticles3D
+var snow_wash_particles: GPUParticles3D
+var snow_wash_material: ParticleProcessMaterial
 var crash_light: OmniLight3D
 var crash_core: MeshInstance3D
 var crash_tween: Tween
@@ -65,6 +75,8 @@ var free_yaw := 0.0
 var free_pitch := 0.0
 var toast_timer := 0.0
 var surface_angles := {"aileron": 0.0, "flap": 0.0, "elevator": 0.0, "rudder": 0.0, "canopy": 0.0}
+var point_roll_current := 0.0
+var point_roll_target := 0.0
 
 
 func _ready() -> void:
@@ -80,6 +92,7 @@ func _ready() -> void:
 	_create_jet()
 	_create_landing_gear()
 	_create_crash_effect()
+	_create_snow_wash_effect()
 	_create_landing_guide()
 	_create_clouds()
 	_create_cameras()
@@ -385,6 +398,84 @@ func _create_crash_effect() -> void:
 	add_child(crash_light)
 
 
+func _create_snow_wash_effect() -> void:
+	snow_wash_particles = GPUParticles3D.new()
+	snow_wash_particles.name = "SnowJetWash"
+	snow_wash_particles.amount = 180
+	snow_wash_particles.lifetime = 1.15
+	snow_wash_particles.local_coords = false
+	snow_wash_particles.emitting = false
+	snow_wash_particles.visibility_aabb = AABB(Vector3(-140.0, -40.0, -140.0), Vector3(280.0, 120.0, 280.0))
+	var puff := QuadMesh.new()
+	puff.size = Vector2(2.2, 2.2)
+	var puff_material := StandardMaterial3D.new()
+	puff_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	puff_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	puff_material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	puff_material.billboard_keep_scale = true
+	puff_material.albedo_texture = _create_cloud_texture()
+	puff_material.albedo_color = Color(0.93, 0.96, 1.0, 0.92)
+	puff_material.vertex_color_use_as_albedo = true
+	puff.material = puff_material
+	snow_wash_particles.draw_pass_1 = puff
+	snow_wash_material = ParticleProcessMaterial.new()
+	snow_wash_material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	snow_wash_material.emission_box_extents = Vector3(8.0, 0.35, 16.0)
+	snow_wash_material.direction = Vector3(0.0, 0.62, 0.78)
+	snow_wash_material.spread = 34.0
+	snow_wash_material.initial_velocity_min = 18.0
+	snow_wash_material.initial_velocity_max = 46.0
+	snow_wash_material.gravity = Vector3(0.0, -3.5, 0.0)
+	snow_wash_material.damping_min = 4.0
+	snow_wash_material.damping_max = 9.0
+	snow_wash_material.scale_min = 1.0
+	snow_wash_material.scale_max = 2.6
+	snow_wash_material.angle_min = -180.0
+	snow_wash_material.angle_max = 180.0
+	snow_wash_material.color = Color(0.94, 0.97, 1.0, 0.92)
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1.0, 1.0, 1.0, 0.0))
+	ramp.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	ramp.add_point(0.12, Color(1.0, 1.0, 1.0, 0.92))
+	ramp.add_point(0.55, Color(1.0, 1.0, 1.0, 0.6))
+	var ramp_texture := GradientTexture1D.new()
+	ramp_texture.gradient = ramp
+	snow_wash_material.color_ramp = ramp_texture
+	snow_wash_particles.process_material = snow_wash_material
+	add_child(snow_wash_particles)
+
+
+func _update_snow_wash() -> void:
+	if snow_wash_particles == null:
+		return
+	var wash := 0.0
+	var ground := 0.0
+	if aircraft_state == "airborne" and camera_mode != 3:
+		ground = world.get_height(jet.position.x, jet.position.z)
+		var agl: float = jet.position.y - ground
+		if agl > 2.0 and agl < 32.0 and jet.position.z >= -34050.0:
+			var snow: float = world.snow_at(jet.position.x, jet.position.z)
+			var speed_factor := clampf(airspeed / 150.0, 0.0, 1.0)
+			var altitude_factor := clampf(1.0 - (agl - 2.0) / 30.0, 0.0, 1.0)
+			wash = altitude_factor * snow * speed_factor * (0.45 + throttle * 0.55)
+	if wash > 0.04:
+		var forward: Vector3 = -jet.global_transform.basis.z
+		var heading := Vector3(forward.x, 0.0, forward.z)
+		if heading.length_squared() < 0.001:
+			heading = Vector3(0.0, 0.0, -1.0)
+		heading = heading.normalized()
+		snow_wash_particles.global_position = Vector3(jet.position.x, ground + 0.35, jet.position.z) - heading * 6.0
+		snow_wash_particles.rotation.y = atan2(-heading.x, -heading.z)
+		snow_wash_particles.amount_ratio = clampf(0.2 + wash * 0.9, 0.15, 1.0)
+		snow_wash_material.emission_box_extents = Vector3(6.0 + wash * 8.0, 0.35, 11.0 + wash * 16.0)
+		snow_wash_material.initial_velocity_min = 12.0 + wash * 26.0
+		snow_wash_material.initial_velocity_max = 28.0 + wash * 62.0
+		snow_wash_material.scale_max = 1.6 + wash * 2.6
+		snow_wash_particles.emitting = true
+	else:
+		snow_wash_particles.emitting = false
+
+
 func _create_landing_guide() -> void:
 	glide_path = MeshInstance3D.new()
 	glide_path.name = "CarrierGlidePath"
@@ -522,7 +613,7 @@ func _create_hud() -> void:
 	hud_toast.size = Vector2(1280, 72)
 	hud_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud_toast.visible = false
-	hud_help = _make_label(layer, "SPACE CATAPULT  T TAKEOFF ROLL  G GEAR  L LAND MODE  R RESTART\nW/S PITCH  A/D ROLL  Q/E YAW  SHIFT/Z THROTTLE  C CAMERA  F12 SCREENSHOT\n1-9 / 0 FAST JUMP TO SECTOR  |  ORBIT/FREE CAMERA: DRAG MOUSE, WHEEL ZOOM, WASD+Q/E MOVE, SHIFT BOOST", 24, 648)
+	hud_help = _make_label(layer, "SPACE CATAPULT  T TAKEOFF ROLL  G GEAR  L LAND MODE  R RESTART\nW/S PITCH  A/D POINT ROLL (90 DEG STEPS)  Q/E RUDDER  SHIFT/Z THROTTLE  C CAMERA  F12 SCREENSHOT\n1-9 / 0 FAST JUMP TO SECTOR  |  ORBIT/FREE CAMERA: DRAG MOUSE, WHEEL ZOOM, WASD+Q/E MOVE, SHIFT BOOST", 24, 648)
 	hud_help.add_theme_font_size_override("font_size", 13)
 	hud_carrier = _make_label(layer, "CARRIER ^ 0 M", 932, 24)
 	hud_carrier.add_theme_font_size_override("font_size", 18)
@@ -657,7 +748,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				orbit_distance = clampf(orbit_distance * 0.88, 10.0, 320.0)
 			elif button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 				orbit_distance = clampf(orbit_distance * 1.14, 10.0, 320.0)
-	return
+		return
 	if event.is_action_pressed("toggle_camera"):
 		_set_camera_mode(camera_mode + 1)
 	elif event.is_action_pressed("capture_stage"):
@@ -750,6 +841,8 @@ func _jump_to_sector(index: int) -> void:
 		attempts += 1
 	jet.global_position = target
 	jet.rotation = Vector3.ZERO
+	point_roll_current = 0.0
+	point_roll_target = 0.0
 	world.mark_reached_through(index)
 	world.update_streaming(target.z)
 	chase_position = jet.global_position + Vector3(0.0, 9.0, 30.0)
@@ -776,6 +869,8 @@ func _restart_flight() -> void:
 	landing_mode = false
 	jet.global_position = carrier.global_position + Vector3(0.0, CARRIER_DECK_TOP + JetModel.GEAR_OFFSET, 34.0)
 	jet.rotation = Vector3.ZERO
+	point_roll_current = 0.0
+	point_roll_target = 0.0
 	landing_gear.visible = true
 	hud_crash.visible = false
 	glide_path.visible = false
@@ -845,17 +940,34 @@ func _physics_process(delta: float) -> void:
 			var target_airspeed: float = 65.0 if landing_mode else lerp(AIRSPEED_MIN, AIRSPEED_MAX, throttle)
 			if aircraft_state == "takeoff_roll":
 				target_airspeed = lerp(0.0, 260.0, throttle)
-			airspeed = move_toward(airspeed, target_airspeed, 28.0 * delta)
+			var airspeed_rate := OVERSPEED_DRAG if airspeed > target_airspeed else 28.0
+			airspeed = move_toward(airspeed, target_airspeed, airspeed_rate * delta)
 
 		pitch_input = float(Input.is_action_pressed("pitch_down")) - float(Input.is_action_pressed("pitch_up"))
-		roll_input = float(Input.is_action_pressed("roll_right")) - float(Input.is_action_pressed("roll_left"))
 		yaw_input = float(Input.is_action_pressed("yaw_right")) - float(Input.is_action_pressed("yaw_left"))
+		var roll_press := float(Input.is_action_just_pressed("roll_right")) - float(Input.is_action_just_pressed("roll_left"))
 
 		if aircraft_state != "parked" and aircraft_state != "landed" and aircraft_state != "crashed":
+			if roll_press != 0.0:
+				point_roll_target += roll_press * POINT_ROLL_STEP
+			var roll_remaining: float = point_roll_target - point_roll_current
+			roll_input = signf(roll_remaining)
 			jet.rotate_object_local(Vector3.RIGHT, pitch_input * (0.42 + throttle * 0.18) * delta)
-			jet.rotate_object_local(Vector3.FORWARD, roll_input * 0.78 * delta)
+			if roll_remaining != 0.0:
+				var roll_step: float = clampf(roll_remaining, -POINT_ROLL_SPEED * delta, POINT_ROLL_SPEED * delta)
+				jet.rotate_object_local(Vector3.FORWARD, roll_step)
+				point_roll_current += roll_step
+				if absf(point_roll_target - point_roll_current) < 0.0001:
+					point_roll_current = point_roll_target
+					roll_input = 0.0
 			jet.rotate_object_local(Vector3.UP, -yaw_input * 0.24 * delta)
+			if aircraft_state == "airborne" and airspeed > 1.0:
+				var sin_bank: float = clampf(-jet.global_transform.basis.x.y, -1.0, 1.0)
+				if absf(sin_bank) > 0.01:
+					var turn_rate: float = clampf(COORDINATED_TURN_G * sin_bank / maxf(airspeed, 60.0), -COORDINATED_TURN_MAX, COORDINATED_TURN_MAX)
+					jet.rotate_y(-turn_rate * delta)
 			var forward: Vector3 = -jet.global_transform.basis.z
+			airspeed = clampf(airspeed - forward.y * GRAVITY_TRADE * delta, AIRSPEED_FLOOR, AIRSPEED_CEILING)
 			jet.position += forward * airspeed * delta
 			if aircraft_state == "takeoff_roll":
 				jet.position.y = carrier.global_position.y + CARRIER_DECK_TOP + JetModel.GEAR_OFFSET
@@ -890,6 +1002,7 @@ func _physics_process(delta: float) -> void:
 
 	_update_controls(delta, pitch_input, roll_input, yaw_input)
 	_update_cameras(delta)
+	_update_snow_wash()
 	_update_hud()
 	_update_afterburners()
 	_update_audio()
@@ -929,6 +1042,8 @@ func _try_carrier_landing() -> void:
 			clampf(deck_local_position.z, -38.0, 8.0)
 		))
 		jet.rotation = Vector3(0.0, PI, 0.0)
+		point_roll_current = 0.0
+		point_roll_target = 0.0
 		airspeed = 0.0
 		throttle = 0.0
 		vertical_speed = 0.0
