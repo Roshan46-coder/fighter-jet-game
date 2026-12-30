@@ -10,19 +10,31 @@ Open `godot/project.godot` in Godot 4.8 and press **F5**, or run from a terminal
 D:\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64.exe --path D:\fleet-range\godot
 ```
 
+## Gameplay
+
+- Continuous **38 km corridor** split into **10 streaming sectors** (snowy mountain airfield, glacial pass, dam reservoir, mountain valley and highway pass, forest, military airbase and depots, citadel, coastal city harbor, open ocean naval fleet).
+- Launch from the carrier by catapult or deck takeoff roll, fly the corridor, pass the 10 checkpoint gates, then land back on the carrier deck (arresting wire recovery).
+- Top-left HUD shows speed, altitude, throttle, camera mode and state; the top-right carrier marker shows bearing and distance; the corridor minimap marks sectors, islands, route, checkpoints and the carrier.
+- Aircraft carrier at the open-ocean fleet uses a carrier-relative approach glide path in landing mode.
+- World and structure collisions can crash the jet; press **R** to restart.
+- Procedural engine, wind and afterburner audio, animated control surfaces, retractable landing gear and opening canopy.
+
 ## Controls
 
-- **Space**: Catapult launch from carrier deck
+- **Space**: Catapult launch from carrier deck (while parked)
 - **T**: Carrier deck takeoff roll
-- **W / S**: Pitch up / down
+- **W / S**: Pitch nose down / up (joystick-style, **S** = nose up)
 - **A / D**: Roll left / right
 - **Q / E**: Yaw left / right
 - **Shift / Z**: Throttle up / down
 - **G**: Toggle landing gear
 - **L**: Toggle carrier landing mode (glide path guide)
-- **C**: Toggle camera (`CHASE` / `COCKPIT`)
+- **C**: Cycle camera (`CHASE` / `COCKPIT` / `ORBIT` / `FREE`)
+- **1–9 / 0**: Fast jump to sector 1–10
 - **R**: Restart flight
 - **F12**: Save screenshot (`godot/stage2-check.png`)
+
+In **ORBIT** and **FREE** cameras: drag mouse to look around, mouse wheel to zoom, `W`/`S` and `Q`/`E` to move, `Shift` for boost. `FREE` camera freezes the aircraft while active.
 
 ## Asset credits
 

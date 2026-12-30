@@ -16,11 +16,18 @@ All assets in `assets/gltf-samples` are downloaded test/sample models from the K
 | Lantern | https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Lantern | Each model folder contains `LICENSE.md` |
 | ToyCar | https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/ToyCar | Each model folder contains `LICENSE.md` |
 
-The playable twin-engine fighter, ocean, sky, and HUD are procedural assets created in this repository and use no third-party model licence.
+The playable twin-engine fighter, cockpit interior, carrier, environment, ocean, sky, HUD, minimap and audio are procedural assets created in this repository and use no third-party model licence.
 
 ## Playable Fighter Model
 
-- Built procedurally in `jet_model.gd`: twin-engine, twin-tail carrier fighter with gray camouflage, underwing missiles, and "704" tail markings, based on the project's reference art sheet.
+- Built procedurally in `jet_model.gd`: twin-engine, twin-tail carrier fighter with gray camouflage, underwing missiles, "704" tail markings, animated flaps/ailerons/tailplanes/rudders, hinged canopy, gear and engine nozzle glows, based on the project's reference art sheet.
+- Cockpit interior built procedurally in `cockpit_model.gd` (glare shield, MFDs, HUD combiner glass, side consoles, stick, seat).
+
+## Procedural World and UI
+
+- `world_map.gd` + `sector_kit.gd` + `sectors/sector_01.gd`–`sector_10.gd`: terrain, water, structures, vegetation, checkpoints and effects for all 10 corridor sectors.
+- `main.gd` and `minimap.gd`: gameplay, cameras, HUD, procedural audio loops, clouds and corridor minimap.
+- `carrier.tscn` / `carrier.gd`: carrier flight deck, island, deck markings and wake.
 
 ## Earlier Prototype Fighter Model (no longer used)
 

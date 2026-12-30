@@ -1,25 +1,40 @@
 extends Node3D
 
 const JetModel := preload("res://jet_model.gd")
+const CockpitModel := preload("res://cockpit_model.gd")
+const WorldMap := preload("res://world_map.gd")
+const MinimapScript := preload("res://minimap.gd")
+
 const AIRSPEED_MIN := 80.0
 const AIRSPEED_MAX := 420.0
 const CARRIER_DECK_TOP := 8.0
-const DECK_START_POSITION := Vector3(0.0, 9.0, 34.0)
+const CAMERA_NAMES := ["CHASE", "COCKPIT", "ORBIT", "FREE"]
 
+var world
+var minimap
 var jet: Node3D
+var jet_model: Node3D
+var cockpit_interior: Node3D
 var carrier: Node3D
 var landing_gear: Node3D
 var chase_camera: Camera3D
 var cockpit_camera: Camera3D
+var orbit_camera: Camera3D
+var free_camera: Camera3D
 var world_environment: WorldEnvironment
-var ocean: MeshInstance3D
 var cloud_group: Node3D
 var afterburners: Array[Node3D] = []
+var nozzle_glows: Array[Node3D] = []
+var surface_nodes: Dictionary = {}
+var exterior_cockpit_nodes: Array[Node3D] = []
 var crash_particles: GPUParticles3D
 var crash_light: OmniLight3D
 var crash_core: MeshInstance3D
 var crash_tween: Tween
 var glide_path: MeshInstance3D
+var engine_audio: AudioStreamPlayer
+var wind_audio: AudioStreamPlayer
+var rumble_audio: AudioStreamPlayer
 
 var camera_mode := 0
 var throttle := 0.0
@@ -28,24 +43,40 @@ var vertical_speed := 0.0
 var aircraft_state := "parked"
 var gear_down := true
 var landing_mode := false
+var crash_reason := "IMPACT"
 var hud_speed: Label
 var hud_altitude: Label
 var hud_throttle: Label
 var hud_camera: Label
 var hud_status: Label
 var hud_carrier: Label
+var hud_sector: Label
+var hud_progress: Label
+var hud_objective: Label
+var hud_toast: Label
 var hud_help: Label
 var hud_crash: Label
 var chase_position := Vector3.ZERO
 var chase_target := Vector3.ZERO
+var orbit_yaw := 0.0
+var orbit_pitch := 0.28
+var orbit_distance := 48.0
+var free_yaw := 0.0
+var free_pitch := 0.0
+var toast_timer := 0.0
+var surface_angles := {"aileron": 0.0, "flap": 0.0, "elevator": 0.0, "rudder": 0.0, "canopy": 0.0}
 
 
 func _ready() -> void:
 	_setup_input()
 	_create_lighting()
 	_create_sky()
-	_create_ocean()
+	world = WorldMap.new()
+	world.name = "World"
+	add_child(world)
+	world.build()
 	carrier = get_node("Carrier") as Node3D
+	carrier.position = WorldMap.CARRIER_POSITION
 	_create_jet()
 	_create_landing_gear()
 	_create_crash_effect()
@@ -53,8 +84,8 @@ func _ready() -> void:
 	_create_clouds()
 	_create_cameras()
 	_create_hud()
+	_create_audio()
 	_create_auto_capture()
-
 	_restart_flight()
 
 
@@ -79,6 +110,16 @@ func _setup_input() -> void:
 	_add_key_action("toggle_gear", KEY_G)
 	_add_key_action("landing_mode", KEY_L)
 	_add_key_action("restart_flight", KEY_R)
+	_add_key_action("jump_1", KEY_1)
+	_add_key_action("jump_2", KEY_2)
+	_add_key_action("jump_3", KEY_3)
+	_add_key_action("jump_4", KEY_4)
+	_add_key_action("jump_5", KEY_5)
+	_add_key_action("jump_6", KEY_6)
+	_add_key_action("jump_7", KEY_7)
+	_add_key_action("jump_8", KEY_8)
+	_add_key_action("jump_9", KEY_9)
+	_add_key_action("jump_10", KEY_0)
 
 
 func _add_key_action(action_name: String, keycode: Key) -> void:
@@ -137,110 +178,29 @@ func _create_sky() -> void:
 	world_environment.environment.sky = sky
 
 
-func _create_sun_disc() -> void:
-	var sun_disc := MeshInstance3D.new()
-	sun_disc.name = "SunDisc"
-	sun_disc.mesh = SphereMesh.new()
-	sun_disc.scale = Vector3(220.0, 220.0, 220.0)
-	sun_disc.position = Vector3(-1800.0, 1500.0, -4200.0)
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = Color(1.0, 0.82, 0.50)
-	material.emission_enabled = true
-	material.emission = Color(1.0, 0.72, 0.35)
-	material.emission_energy_multiplier = 4.0
-	sun_disc.material_override = material
-	add_child(sun_disc)
-
-
-func _create_ocean() -> void:
-	var ocean_mesh := PlaneMesh.new()
-	ocean_mesh.size = Vector2(30000.0, 30000.0)
-	ocean_mesh.subdivide_width = 240
-	ocean_mesh.subdivide_depth = 240
-
-	ocean = MeshInstance3D.new()
-	ocean.name = "Ocean"
-	ocean.mesh = ocean_mesh
-	ocean.position.y = 0.0
-
-	var shader := Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode depth_draw_opaque, cull_disabled, unshaded;
-
-uniform vec3 deep_color : source_color = vec3(0.018, 0.12, 0.24);
-uniform vec3 wave_color : source_color = vec3(0.045, 0.30, 0.48);
-uniform vec3 horizon_color : source_color = vec3(0.43, 0.64, 0.76);
-uniform vec3 sun_direction = vec3(-0.36, 0.30, -0.88);
-varying vec3 world_position;
-varying vec3 world_normal;
-varying float wave_color_mix;
-
-float hash2(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-
-float noise2(vec2 p) {
-	vec2 cell = floor(p);
-	vec2 local = fract(p);
-	local = local * local * (3.0 - 2.0 * local);
-	float a = hash2(cell);
-	float b = hash2(cell + vec2(1.0, 0.0));
-	float c = hash2(cell + vec2(0.0, 1.0));
-	float d = hash2(cell + vec2(1.0, 1.0));
-	return mix(mix(a, b, local.x), mix(c, d, local.x), local.y) * 2.0 - 1.0;
-}
-
-float wave_height(vec2 p) {
-	float a = noise2(p * 0.001 + vec2(TIME * 0.08, TIME * 0.05)) * 1.15;
-	float b = noise2(p * 0.0028 + vec2(-TIME * 0.12, TIME * 0.09)) * 0.36;
-	float c = noise2(p * 0.0045 + vec2(TIME * 0.17, -TIME * 0.14)) * 0.13;
-	return a + b + c;
-}
-
-void vertex() {
-	vec3 world_vertex = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	world_position = world_vertex;
-	VERTEX.y += wave_height(world_vertex.xz);
-	float epsilon = 1.0;
-	float center = wave_height(world_vertex.xz);
-	float slope_x = (wave_height(world_vertex.xz + vec2(epsilon, 0.0)) - center) / epsilon;
-	float slope_z = (wave_height(world_vertex.xz + vec2(0.0, epsilon)) - center) / epsilon;
-	world_normal = normalize(vec3(-slope_x, 1.0, -slope_z));
-	NORMAL = world_normal;
-	float broad_wave = noise2(world_vertex.xz * 0.0012 + vec2(TIME * 0.06, -TIME * 0.04));
-	float fine_wave = noise2(world_vertex.xz * 0.004 + vec2(-TIME * 0.16, TIME * 0.12));
-	wave_color_mix = clamp(0.48 + broad_wave * 0.26 + fine_wave * 0.11, 0.0, 1.0);
-}
-
-void fragment() {
-	vec3 n = normalize(world_normal);
-	vec3 view_direction = normalize(CAMERA_POSITION_WORLD - world_position);
-	vec3 sun_dir = normalize(sun_direction);
-	float wave_mix = wave_color_mix;
-	float sun_light = 0.76 + 0.24 * max(dot(n, sun_dir), 0.0);
-	float horizon_reflection = pow(1.0 - clamp(view_direction.y, 0.0, 1.0), 2.2);
-	float reflected_sky = clamp(horizon_reflection * 0.58, 0.0, 0.58);
-	vec3 color = mix(deep_color, wave_color, wave_mix) * sun_light;
-	color = mix(color, horizon_color, reflected_sky);
-	ALBEDO = color;
-}
-"""
-	var material := ShaderMaterial.new()
-	material.shader = shader
-	ocean.material_override = material
-	add_child(ocean)
-
-
 func _create_jet() -> void:
 	jet = Node3D.new()
 	jet.name = "FighterJet"
 	add_child(jet)
 
-	var model := JetModel.build()
-	model.name = "TwinEngineFighterModel"
-	jet.add_child(model)
+	jet_model = JetModel.build()
+	jet_model.name = "TwinEngineFighterModel"
+	jet.add_child(jet_model)
+
+	cockpit_interior = CockpitModel.build()
+	cockpit_interior.visible = false
+	jet.add_child(cockpit_interior)
+
+	for node_name in ["Fuselage", "AftSpine", "Canopy", "CanopyHinge", "CanopySill", "CockpitTub", "EjectionSeat", "HudFrame"]:
+		var found := jet_model.find_child(node_name, true, false) as Node3D
+		if found != null:
+			exterior_cockpit_nodes.append(found)
+	for node_name in ["AileronLeft", "AileronRight", "FlapLeft", "FlapRight", "TailplaneLeft", "TailplaneRight", "RudderLeft", "RudderRight", "CanopyHinge"]:
+		var pivot := jet_model.find_child(node_name, true, false) as Node3D
+		if pivot != null:
+			surface_nodes[node_name] = pivot
+	for glow in jet_model.find_children("NozzleGlow", "MeshInstance3D", true, false):
+		nozzle_glows.append(glow)
 
 	var nozzle_left := Vector3(-JetModel.NOZZLE_X, JetModel.NOZZLE_Y, JetModel.NOZZLE_Z)
 	var nozzle_right := Vector3(JetModel.NOZZLE_X, JetModel.NOZZLE_Y, JetModel.NOZZLE_Z)
@@ -255,10 +215,10 @@ func _add_engine_glow(position: Vector3) -> void:
 	flame.name = "Afterburner"
 	flame.position = position
 	flame.visible = false
-	var outer := _make_flame_mesh(Color(1.0, 0.34, 0.035), Color(1.0, 0.16, 0.015), 0.46, 0.20)
+	var outer := _make_flame_mesh(Color(1.0, 0.34, 0.035), Color(1.0, 0.16, 0.015), 0.56, 0.24)
 	outer.name = "OuterFlame"
 	flame.add_child(outer)
-	var core := _make_flame_mesh(Color(0.18, 0.64, 1.0), Color(0.08, 0.35, 1.0), 0.25, 0.18)
+	var core := _make_flame_mesh(Color(0.18, 0.64, 1.0), Color(0.08, 0.35, 1.0), 0.30, 0.22)
 	core.name = "BlueCore"
 	flame.add_child(core)
 	jet.add_child(flame)
@@ -298,6 +258,7 @@ func _add_engine_light(position: Vector3) -> void:
 func _create_landing_gear() -> void:
 	landing_gear = Node3D.new()
 	landing_gear.name = "LandingGear"
+	landing_gear.scale = Vector3.ONE * JetModel.MODEL_SCALE
 	jet.add_child(landing_gear)
 	var wheel_material := StandardMaterial3D.new()
 	wheel_material.albedo_color = Color(0.045, 0.055, 0.065)
@@ -356,6 +317,22 @@ func _create_landing_gear() -> void:
 		strut.position = wheel_position + Vector3(0.0, float(gear["length"]) * 0.5 - 0.02, 0.0)
 		strut.material_override = strut_material
 		landing_gear.add_child(strut)
+
+	for door in [
+		{"name": "GearDoorLeft", "size": Vector3(0.62, 0.055, 1.02), "pos": Vector3(-1.37, -0.63, 1.96), "rot": Vector3(-24.0, 0.0, 0.0)},
+		{"name": "GearDoorRight", "size": Vector3(0.62, 0.055, 1.02), "pos": Vector3(1.37, -0.63, 1.96), "rot": Vector3(-24.0, 0.0, 0.0)},
+		{"name": "NoseGearDoorLeft", "size": Vector3(0.34, 0.05, 0.82), "pos": Vector3(-0.29, -0.72, -2.46), "rot": Vector3(0.0, 0.0, 22.0)},
+		{"name": "NoseGearDoorRight", "size": Vector3(0.34, 0.05, 0.82), "pos": Vector3(0.29, -0.72, -2.46), "rot": Vector3(0.0, 0.0, -22.0)},
+	]:
+		var door_mesh := MeshInstance3D.new()
+		door_mesh.name = String(door["name"])
+		var box := BoxMesh.new()
+		box.size = door["size"]
+		door_mesh.mesh = box
+		door_mesh.position = door["pos"]
+		door_mesh.rotation_degrees = door["rot"]
+		door_mesh.material_override = strut_material
+		landing_gear.add_child(door_mesh)
 
 
 func _create_crash_effect() -> void:
@@ -433,7 +410,7 @@ func _create_landing_guide() -> void:
 	path_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	glide_path.material_override = path_material
 	glide_path.visible = false
-	add_child(glide_path)
+	carrier.add_child(glide_path)
 
 
 func _create_clouds() -> void:
@@ -489,28 +466,81 @@ func _create_cameras() -> void:
 
 	cockpit_camera = Camera3D.new()
 	cockpit_camera.name = "CockpitCamera"
-	cockpit_camera.position = Vector3(0.0, 0.95, -2.1)
-	cockpit_camera.fov = 72.0
-	cockpit_camera.near = 0.05
+	cockpit_camera.position = Vector3(0.0, 0.86, -2.22)
+	cockpit_camera.rotation_degrees = Vector3(-6.0, 0.0, 0.0)
+	cockpit_camera.fov = 75.0
+	cockpit_camera.near = 0.03
 	cockpit_camera.far = 50000.0
 	jet.add_child(cockpit_camera)
+
+	orbit_camera = Camera3D.new()
+	orbit_camera.name = "OrbitCamera"
+	orbit_camera.fov = 58.0
+	orbit_camera.near = 0.1
+	orbit_camera.far = 50000.0
+	add_child(orbit_camera)
+
+	free_camera = Camera3D.new()
+	free_camera.name = "FreeCamera"
+	free_camera.fov = 62.0
+	free_camera.near = 0.1
+	free_camera.far = 50000.0
+	add_child(free_camera)
 
 
 func _create_hud() -> void:
 	var layer := CanvasLayer.new()
+	layer.name = "HudLayer"
 	add_child(layer)
 	hud_speed = _make_label(layer, "SPD --- KT", 24, 24)
+	hud_speed.add_theme_font_size_override("font_size", 20)
 	hud_altitude = _make_label(layer, "ALT --- M", 24, 52)
+	hud_altitude.add_theme_font_size_override("font_size", 20)
 	hud_throttle = _make_label(layer, "THR 0%", 24, 80)
-	hud_camera = _make_label(layer, "CHASE C CAMERA", 24, 108)
+	hud_throttle.add_theme_font_size_override("font_size", 20)
+	hud_camera = _make_label(layer, "CHASE  C CAMERA", 24, 108)
+	hud_camera.add_theme_font_size_override("font_size", 18)
 	hud_status = _make_label(layer, "PARKED | GEAR DOWN | LAND MODE OFF", 24, 136)
-	hud_help = _make_label(layer, "SPACE CATAPULT  T TAKEOFF  G GEAR  L LAND MODE  R RESTART\nW/S PITCH  A/D ROLL  Q/E YAW  SHIFT/Z THROTTLE  C CAMERA", 24, 172)
-	hud_help.add_theme_font_size_override("font_size", 14)
-	hud_carrier = _make_label(layer, "CARRIER ^ 0 M", 940, 24)
+	hud_status.add_theme_font_size_override("font_size", 15)
+	hud_sector = _make_label(layer, "#01 / 10  SNOWY MOUNTAIN AIRFIELD", 836, 626)
+	hud_sector.add_theme_font_size_override("font_size", 17)
+	hud_sector.size = Vector2(420, 24)
+	hud_sector.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud_progress = _make_label(layer, "CHECKPOINTS 0 / 10", 836, 650)
+	hud_progress.add_theme_font_size_override("font_size", 12)
+	hud_progress.add_theme_color_override("font_color", Color(0.72, 0.88, 0.98))
+	hud_progress.size = Vector2(420, 18)
+	hud_progress.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud_objective = _make_label(layer, "", 836, 667)
+	hud_objective.add_theme_font_size_override("font_size", 12)
+	hud_objective.add_theme_color_override("font_color", Color(0.90, 0.82, 0.56))
+	hud_objective.size = Vector2(420, 18)
+	hud_objective.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud_toast = _make_label(layer, "", 0, 146)
+	hud_toast.add_theme_font_size_override("font_size", 24)
+	hud_toast.add_theme_color_override("font_color", Color(1.0, 0.90, 0.58))
+	hud_toast.size = Vector2(1280, 72)
+	hud_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_toast.visible = false
+	hud_help = _make_label(layer, "SPACE CATAPULT  T TAKEOFF ROLL  G GEAR  L LAND MODE  R RESTART\nW/S PITCH  A/D ROLL  Q/E YAW  SHIFT/Z THROTTLE  C CAMERA  F12 SCREENSHOT\n1-9 / 0 FAST JUMP TO SECTOR  |  ORBIT/FREE CAMERA: DRAG MOUSE, WHEEL ZOOM, WASD+Q/E MOVE, SHIFT BOOST", 24, 648)
+	hud_help.add_theme_font_size_override("font_size", 13)
+	hud_carrier = _make_label(layer, "CARRIER ^ 0 M", 932, 24)
+	hud_carrier.add_theme_font_size_override("font_size", 18)
 	hud_crash = _make_label(layer, "CRASHED - press R to restart", 370, 320)
 	hud_crash.add_theme_font_size_override("font_size", 34)
 	hud_crash.add_theme_color_override("font_color", Color(1.0, 0.31, 0.18))
 	hud_crash.visible = false
+
+	minimap = MinimapScript.new()
+	minimap.name = "Minimap"
+	minimap.world = world
+	minimap.carrier = carrier
+	minimap.jet = jet
+	minimap.position = Vector2(1024, 152)
+	minimap.size = Vector2(232, 462)
+	minimap.custom_minimum_size = Vector2(232, 462)
+	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(minimap)
 
 
 func _make_label(layer: CanvasLayer, text: String, x: float, y: float) -> Label:
@@ -525,12 +555,111 @@ func _make_label(layer: CanvasLayer, text: String, x: float, y: float) -> Label:
 	return label
 
 
+func _create_audio() -> void:
+	engine_audio = _make_audio_player("EngineAudio", _make_loop_stream([62.0, 93.0, 124.0, 186.0, 248.0], [310.0, 470.0, 730.0, 1110.0], 0.16, 11), -26.0)
+	wind_audio = _make_audio_player("WindAudio", _make_loop_stream([], [340.0, 415.0, 520.0, 610.0, 745.0, 880.0, 1020.0, 1190.0, 1370.0, 1560.0, 1810.0, 2090.0, 2410.0, 2770.0], 0.82, 23), -60.0)
+	rumble_audio = _make_audio_player("AfterburnerAudio", _make_loop_stream([38.0, 57.0, 76.0, 114.0], [128.0, 192.0, 256.0, 384.0], 0.45, 37), -60.0)
+
+
+func _make_audio_player(node_name: String, stream: AudioStreamWAV, volume: float) -> AudioStreamPlayer:
+	var player := AudioStreamPlayer.new()
+	player.name = node_name
+	player.stream = stream
+	player.volume_db = volume
+	add_child(player)
+	player.play()
+	return player
+
+
+func _make_loop_stream(freqs: Array, noise_freqs: Array, noise_gain: float, seed_value: int) -> AudioStreamWAV:
+	var mix_rate := 16000
+	var frames := mix_rate
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var tone_count := freqs.size()
+	var noise_count := noise_freqs.size()
+	var tone_phases := PackedFloat32Array()
+	tone_phases.resize(tone_count)
+	for index in tone_count:
+		tone_phases[index] = rng.randf_range(0.0, TAU)
+	var noise_phases := PackedFloat32Array()
+	noise_phases.resize(noise_count)
+	for index in noise_count:
+		noise_phases[index] = rng.randf_range(0.0, TAU)
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	for sample in frames:
+		var t := float(sample) / float(mix_rate)
+		var value := 0.0
+		if tone_count > 0:
+			var tone_sum := 0.0
+			for k in tone_count:
+				tone_sum += sin(TAU * float(freqs[k]) * t + tone_phases[k])
+			value += (tone_sum / float(tone_count)) * 0.72
+		if noise_count > 0:
+			var noise_sum := 0.0
+			for k in noise_count:
+				noise_sum += sin(TAU * float(noise_freqs[k]) * t + noise_phases[k])
+			value += (noise_sum / float(noise_count)) * noise_gain
+		data.encode_s16(sample * 2, int(clampf(value, -1.0, 1.0) * 30000.0))
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = mix_rate
+	stream.stereo = false
+	stream.data = data
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = frames
+	return stream
+
+
+func _set_camera_mode(mode: int) -> void:
+	camera_mode = posmod(mode, 4)
+	chase_camera.current = camera_mode == 0
+	cockpit_camera.current = camera_mode == 1
+	orbit_camera.current = camera_mode == 2
+	free_camera.current = camera_mode == 3
+	var in_cockpit: bool = camera_mode == 1
+	cockpit_interior.visible = in_cockpit
+	for node in exterior_cockpit_nodes:
+		if is_instance_valid(node):
+			node.visible = not in_cockpit
+	if camera_mode == 2:
+		orbit_yaw = 0.0
+		orbit_pitch = 0.28
+		orbit_distance = 48.0
+	elif camera_mode == 3:
+		free_camera.global_position = jet.global_position - jet.global_transform.basis.z * 34.0 + jet.global_transform.basis.y * 12.0 + jet.global_transform.basis.x * 10.0
+		var direction := (jet.global_position - free_camera.global_position).normalized()
+		free_yaw = atan2(-direction.x, -direction.z)
+		free_pitch = asin(clampf(direction.y, -1.0, 1.0))
+		free_camera.rotation = Vector3(free_pitch, free_yaw, 0.0)
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if (camera_mode == 2 or camera_mode == 3) else Input.MOUSE_MODE_VISIBLE
+	if hud_camera != null:
+		hud_camera.text = "%s  C CAMERA" % CAMERA_NAMES[camera_mode]
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		if camera_mode == 2:
+			orbit_yaw -= motion.relative.x * 0.006
+			orbit_pitch = clampf(orbit_pitch - motion.relative.y * 0.005, -0.28, 1.38)
+		elif camera_mode == 3:
+			free_yaw -= motion.relative.x * 0.0028
+			free_pitch = clampf(free_pitch - motion.relative.y * 0.0028, -1.45, 1.45)
+		return
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.pressed and camera_mode == 2:
+			if button.button_index == MOUSE_BUTTON_WHEEL_UP:
+				orbit_distance = clampf(orbit_distance * 0.88, 10.0, 320.0)
+			elif button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				orbit_distance = clampf(orbit_distance * 1.14, 10.0, 320.0)
+	return
 	if event.is_action_pressed("toggle_camera"):
-		camera_mode = 1 - camera_mode
-		chase_camera.current = camera_mode == 0
-		cockpit_camera.current = camera_mode == 1
-		hud_camera.text = "COCKPIT C CAMERA" if camera_mode == 1 else "CHASE C CAMERA"
+		_set_camera_mode(camera_mode + 1)
 	elif event.is_action_pressed("capture_stage"):
 		_capture_stage()
 	elif event.is_action_pressed("catapult_launch"):
@@ -543,6 +672,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_landing_mode()
 	elif event.is_action_pressed("restart_flight"):
 		_restart_flight()
+	else:
+		for index in WorldMap.SECTOR_COUNT:
+			if event.is_action_pressed("jump_%d" % (index + 1)):
+				_jump_to_sector(index)
+				break
 
 
 func _begin_catapult_launch() -> void:
@@ -592,16 +726,55 @@ func _toggle_landing_mode() -> void:
 	_update_status()
 
 
+func _jump_to_sector(index: int) -> void:
+	if index < 0 or index >= WorldMap.SECTOR_COUNT:
+		return
+	if crash_tween != null and crash_tween.is_running():
+		crash_tween.kill()
+	crash_particles.emitting = false
+	crash_core.visible = false
+	crash_light.visible = false
+	hud_crash.visible = false
+	glide_path.visible = false
+	aircraft_state = "airborne"
+	throttle = 0.62
+	airspeed = 210.0
+	vertical_speed = 0.0
+	gear_down = false
+	landing_mode = false
+	landing_gear.visible = false
+	var target: Vector3 = world.get_jump_position(index)
+	var attempts := 0
+	while world.point_collides(target, 8.0) and attempts < 10:
+		target.y += 24.0
+		attempts += 1
+	jet.global_position = target
+	jet.rotation = Vector3.ZERO
+	world.mark_reached_through(index)
+	world.update_streaming(target.z)
+	chase_position = jet.global_position + Vector3(0.0, 9.0, 30.0)
+	chase_target = jet.global_position + Vector3(0.0, 0.6, -8.0)
+	if camera_mode == 2:
+		orbit_yaw = 0.0
+		orbit_pitch = 0.28
+	elif camera_mode == 3:
+		_set_camera_mode(0)
+	_show_toast("FAST JUMP  #%02d  %s" % [index + 1, WorldMap.SECTOR_NAMES[index]], 3.6)
+	_update_status()
+
+
 func _restart_flight() -> void:
 	if crash_tween != null and crash_tween.is_running():
 		crash_tween.kill()
+	if world != null:
+		world.reset_progress()
 	aircraft_state = "parked"
 	throttle = 0.0
 	airspeed = 0.0
 	vertical_speed = 0.0
 	gear_down = true
 	landing_mode = false
-	jet.position = DECK_START_POSITION
+	jet.global_position = carrier.global_position + Vector3(0.0, CARRIER_DECK_TOP + JetModel.GEAR_OFFSET, 34.0)
 	jet.rotation = Vector3.ZERO
 	landing_gear.visible = true
 	hud_crash.visible = false
@@ -609,8 +782,15 @@ func _restart_flight() -> void:
 	crash_particles.emitting = false
 	crash_core.visible = false
 	crash_light.visible = false
-	chase_position = jet.global_position + Vector3(0.0, 7.5, 23.0)
-	chase_target = jet.global_position + Vector3(0.0, 0.4, -6.5)
+	chase_position = jet.global_position + Vector3(0.0, 8.5, 28.0)
+	chase_target = jet.global_position + Vector3(0.0, 0.6, -8.0)
+	surface_angles["aileron"] = 0.0
+	surface_angles["flap"] = 0.0
+	surface_angles["elevator"] = 0.0
+	surface_angles["rudder"] = 0.0
+	if world != null:
+		world.update_streaming(jet.global_position.z)
+	_show_toast("FLEET CARRIER  |  SECTOR 10  OPEN OCEAN\nSPACE CATAPULT / T TAKEOFF  |  C CAMERA", 6.0)
 	_update_status()
 	_update_afterburners()
 
@@ -619,7 +799,7 @@ func _update_status() -> void:
 	if hud_status == null:
 		return
 	if aircraft_state == "crashed":
-		hud_status.text = "WATER IMPACT"
+		hud_status.text = "CRASHED | %s" % crash_reason
 		return
 	if aircraft_state == "landed":
 		hud_status.text = "LANDED | ARRESTING WIRE CAUGHT"
@@ -630,6 +810,14 @@ func _update_status() -> void:
 		"DOWN" if gear_down else "UP",
 		landing_text
 	]
+
+
+func _show_toast(text: String, duration: float = 3.2) -> void:
+	if hud_toast == null:
+		return
+	hud_toast.text = text
+	hud_toast.visible = true
+	toast_timer = duration
 
 
 func _capture_stage() -> void:
@@ -643,49 +831,85 @@ func _capture_stage() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if aircraft_state == "parked" or aircraft_state == "landed" or aircraft_state == "crashed":
-		airspeed = 0.0
-	else:
-		throttle = clamp(throttle + (float(Input.is_action_pressed("throttle_up")) - float(Input.is_action_pressed("throttle_down"))) * delta * 0.35, 0.0, 1.0)
-		var target_airspeed: float = 65.0 if landing_mode else lerp(AIRSPEED_MIN, AIRSPEED_MAX, throttle)
-		if aircraft_state == "takeoff_roll":
-			target_airspeed = lerp(0.0, 260.0, throttle)
-		airspeed = move_toward(airspeed, target_airspeed, 28.0 * delta)
+	var flying := aircraft_state == "airborne" or aircraft_state == "takeoff_roll"
+	var controlling: bool = camera_mode != 3
+	var pitch_input := 0.0
+	var roll_input := 0.0
+	var yaw_input := 0.0
 
-	var pitch_input: float = float(Input.is_action_pressed("pitch_down")) - float(Input.is_action_pressed("pitch_up"))
-	var roll_input: float = float(Input.is_action_pressed("roll_right")) - float(Input.is_action_pressed("roll_left"))
-	var yaw_input: float = float(Input.is_action_pressed("yaw_right")) - float(Input.is_action_pressed("yaw_left"))
-
-	if aircraft_state != "parked" and aircraft_state != "landed" and aircraft_state != "crashed":
-		jet.rotate_object_local(Vector3.RIGHT, pitch_input * (0.42 + throttle * 0.18) * delta)
-		jet.rotate_object_local(Vector3.FORWARD, roll_input * 0.78 * delta)
-		jet.rotate_object_local(Vector3.UP, -yaw_input * 0.24 * delta)
-		var forward: Vector3 = -jet.global_transform.basis.z
-		jet.position += forward * airspeed * delta
-		if aircraft_state == "takeoff_roll":
-			jet.position.y = CARRIER_DECK_TOP + 1.0
-			if airspeed >= 72.0 and jet.position.z <= -78.0:
-				aircraft_state = "airborne"
-				vertical_speed = 7.0
-				gear_down = false
-				landing_gear.visible = false
-				_update_status()
+	if controlling:
+		if aircraft_state == "parked" or aircraft_state == "landed" or aircraft_state == "crashed":
+			airspeed = 0.0
 		else:
-			vertical_speed = move_toward(vertical_speed, 0.0, 3.0 * delta)
-			jet.position.y += vertical_speed * delta
-			if jet.position.y <= 1.5:
-				_crash_into_water()
+			throttle = clamp(throttle + (float(Input.is_action_pressed("throttle_up")) - float(Input.is_action_pressed("throttle_down"))) * delta * 0.35, 0.0, 1.0)
+			var target_airspeed: float = 65.0 if landing_mode else lerp(AIRSPEED_MIN, AIRSPEED_MAX, throttle)
+			if aircraft_state == "takeoff_roll":
+				target_airspeed = lerp(0.0, 260.0, throttle)
+			airspeed = move_toward(airspeed, target_airspeed, 28.0 * delta)
+
+		pitch_input = float(Input.is_action_pressed("pitch_down")) - float(Input.is_action_pressed("pitch_up"))
+		roll_input = float(Input.is_action_pressed("roll_right")) - float(Input.is_action_pressed("roll_left"))
+		yaw_input = float(Input.is_action_pressed("yaw_right")) - float(Input.is_action_pressed("yaw_left"))
+
+		if aircraft_state != "parked" and aircraft_state != "landed" and aircraft_state != "crashed":
+			jet.rotate_object_local(Vector3.RIGHT, pitch_input * (0.42 + throttle * 0.18) * delta)
+			jet.rotate_object_local(Vector3.FORWARD, roll_input * 0.78 * delta)
+			jet.rotate_object_local(Vector3.UP, -yaw_input * 0.24 * delta)
+			var forward: Vector3 = -jet.global_transform.basis.z
+			jet.position += forward * airspeed * delta
+			if aircraft_state == "takeoff_roll":
+				jet.position.y = carrier.global_position.y + CARRIER_DECK_TOP + JetModel.GEAR_OFFSET
+				if airspeed >= 72.0 and jet.position.z <= carrier.global_position.z - 78.0:
+					aircraft_state = "airborne"
+					vertical_speed = 7.0
+					gear_down = false
+					landing_gear.visible = false
+					_update_status()
 			else:
-				_try_carrier_landing()
+				vertical_speed = move_toward(vertical_speed, 0.0, 3.0 * delta)
+				jet.position.y += vertical_speed * delta
+				_check_world_collisions()
+				if aircraft_state == "airborne":
+					_try_carrier_landing()
 
-	ocean.position.x = jet.position.x
-	ocean.position.z = jet.position.z
-	cloud_group.position.x = jet.position.x
-	cloud_group.position.z = jet.position.z
+	if world != null:
+		world.update_streaming(jet.position.z)
+		if aircraft_state == "airborne":
+			var cleared: int = world.update_checkpoints(jet.position)
+			if cleared >= 0:
+				_show_toast("CHECKPOINT #%02d CLEARED  %s" % [cleared + 1, WorldMap.SECTOR_NAMES[cleared]], 3.4)
+				_update_status()
+	if cloud_group != null:
+		cloud_group.position.x = jet.position.x
+		cloud_group.position.z = jet.position.z
 
+	if toast_timer > 0.0:
+		toast_timer -= delta
+		if toast_timer <= 0.0 and hud_toast != null:
+			hud_toast.visible = false
+
+	_update_controls(delta, pitch_input, roll_input, yaw_input)
 	_update_cameras(delta)
 	_update_hud()
 	_update_afterburners()
+	_update_audio()
+
+
+func _check_world_collisions() -> void:
+	if aircraft_state == "parked" or aircraft_state == "crashed" or aircraft_state == "landed":
+		return
+	var point := jet.global_position
+	if world.point_collides(point, 2.0):
+		_crash_aircraft("STRUCTURE IMPACT")
+		return
+	var ground: float = world.get_height(point.x, point.z)
+	if point.z < -33220.0:
+		ground = maxf(ground, 0.6)
+	if point.y <= ground + 1.45:
+		if point.z < -33220.0 and ground <= 1.0:
+			_crash_aircraft("WATER IMPACT")
+		else:
+			_crash_aircraft("TERRAIN IMPACT")
 
 
 func _try_carrier_landing() -> void:
@@ -695,13 +919,13 @@ func _try_carrier_landing() -> void:
 	var deck_local_position: Vector3 = jet.global_position - carrier.global_position
 	var within_deck := absf(deck_local_position.x) <= 16.0 and deck_local_position.z >= -82.0 and deck_local_position.z <= 82.0
 	var on_wire_zone := deck_local_position.z >= -45.0 and deck_local_position.z <= 15.0
-	var height_ok := deck_local_position.y >= CARRIER_DECK_TOP - 1.0 and deck_local_position.y <= CARRIER_DECK_TOP + 14.0
+	var height_ok := deck_local_position.y >= CARRIER_DECK_TOP - 1.0 and deck_local_position.y <= CARRIER_DECK_TOP + 16.0
 	var approach_ok := forward.z > 0.35
 	if within_deck and on_wire_zone and height_ok and approach_ok and airspeed >= 35.0 and airspeed <= 180.0:
 		aircraft_state = "landed"
 		jet.global_position = carrier.to_global(Vector3(
 			deck_local_position.x,
-			CARRIER_DECK_TOP + 1.0,
+			CARRIER_DECK_TOP + JetModel.GEAR_OFFSET,
 			clampf(deck_local_position.z, -38.0, 8.0)
 		))
 		jet.rotation = Vector3(0.0, PI, 0.0)
@@ -712,10 +936,11 @@ func _try_carrier_landing() -> void:
 		_update_status()
 
 
-func _crash_into_water() -> void:
+func _crash_aircraft(reason: String) -> void:
 	if aircraft_state == "crashed":
 		return
 	aircraft_state = "crashed"
+	crash_reason = reason
 	airspeed = 0.0
 	throttle = 0.0
 	vertical_speed = 0.0
@@ -745,17 +970,83 @@ func _crash_into_water() -> void:
 	_update_status()
 
 
+func _update_controls(delta: float, pitch_input: float, roll_input: float, yaw_input: float) -> void:
+	var target_flap := 0.0
+	if aircraft_state == "airborne":
+		if landing_mode:
+			target_flap = 0.48
+		elif gear_down and airspeed < 190.0:
+			target_flap = 0.20
+	elif aircraft_state == "takeoff_roll":
+		target_flap = 0.30
+	var target_canopy := 0.82 if (aircraft_state == "parked" or aircraft_state == "landed") and camera_mode != 1 else 0.0
+	var blend := 1.0 - exp(-delta * 9.0)
+	surface_angles["aileron"] = lerpf(float(surface_angles["aileron"]), roll_input, blend)
+	surface_angles["elevator"] = lerpf(float(surface_angles["elevator"]), pitch_input, blend)
+	surface_angles["rudder"] = lerpf(float(surface_angles["rudder"]), yaw_input, blend)
+	surface_angles["flap"] = lerpf(float(surface_angles["flap"]), target_flap, blend)
+	surface_angles["canopy"] = lerpf(float(surface_angles["canopy"]), target_canopy, blend * 0.45)
+	var ail := float(surface_angles["aileron"])
+	var elev := float(surface_angles["elevator"])
+	var rud := float(surface_angles["rudder"])
+	var flap := float(surface_angles["flap"])
+	var canopy := float(surface_angles["canopy"])
+	_set_surface("AileronRight", -ail * 0.36)
+	_set_surface("AileronLeft", ail * 0.36)
+	_set_surface("FlapRight", flap * 0.52)
+	_set_surface("FlapLeft", flap * 0.52)
+	_set_surface("TailplaneRight", -elev * 0.24)
+	_set_surface("TailplaneLeft", -elev * 0.24)
+	_set_surface("RudderRight", rud * 0.32)
+	_set_surface("RudderLeft", rud * 0.32)
+	_set_surface("CanopyHinge", canopy * 0.82)
+
+
+func _set_surface(node_name: String, angle: float) -> void:
+	if surface_nodes.has(node_name):
+		var node: Node3D = surface_nodes[node_name]
+		if is_instance_valid(node):
+			node.rotation.x = angle
+
+
 func _update_cameras(delta: float) -> void:
-	if camera_mode == 1:
-		return
-	var forward: Vector3 = -jet.global_transform.basis.z
-	var desired_position := jet.global_position - forward * 23.0 + jet.global_transform.basis.y * 7.5
-	var desired_target := jet.global_position + forward * 6.5 + jet.global_transform.basis.y * 0.4
-	chase_position = chase_position.lerp(desired_position, 1.0 - exp(-delta * 20.0))
-	chase_target = chase_target.lerp(desired_target, 1.0 - exp(-delta * 22.0))
-	chase_camera.global_position = chase_position
-	chase_camera.look_at(chase_target, jet.global_transform.basis.y)
-	chase_camera.fov = lerp(chase_camera.fov, 55.0 + (airspeed - 80.0) / 340.0 * 7.0, 1.0 - exp(-delta * 4.0))
+	if camera_mode == 0:
+		var forward: Vector3 = -jet.global_transform.basis.z
+		var desired_position := jet.global_position - forward * 28.0 + jet.global_transform.basis.y * 8.6
+		var desired_target := jet.global_position + forward * 7.5 + jet.global_transform.basis.y * 0.5
+		chase_position = chase_position.lerp(desired_position, 1.0 - exp(-delta * 20.0))
+		chase_target = chase_target.lerp(desired_target, 1.0 - exp(-delta * 22.0))
+		chase_camera.global_position = chase_position
+		chase_camera.look_at(chase_target, jet.global_transform.basis.y)
+		chase_camera.fov = lerp(chase_camera.fov, 55.0 + (airspeed - 80.0) / 340.0 * 7.0, 1.0 - exp(-delta * 4.0))
+	elif camera_mode == 2:
+		var target := jet.global_position + Vector3(0.0, 1.8, 0.0)
+		var offset := Vector3(
+			sin(orbit_yaw) * cos(orbit_pitch),
+			sin(orbit_pitch),
+			cos(orbit_yaw) * cos(orbit_pitch)
+		) * orbit_distance
+		orbit_camera.global_position = target + offset
+		orbit_camera.look_at(target, Vector3.UP)
+	elif camera_mode == 3:
+		var move := Vector3.ZERO
+		var basis := free_camera.global_transform.basis
+		if Input.is_action_pressed("pitch_up"):
+			move -= basis.z
+		if Input.is_action_pressed("pitch_down"):
+			move += basis.z
+		if Input.is_action_pressed("roll_left"):
+			move -= basis.x
+		if Input.is_action_pressed("roll_right"):
+			move += basis.x
+		if Input.is_action_pressed("yaw_right"):
+			move += Vector3.UP
+		if Input.is_action_pressed("yaw_left"):
+			move -= Vector3.UP
+		if move.length_squared() > 0.0:
+			var speed := 85.0 if Input.is_action_pressed("throttle_up") else 30.0
+			free_camera.global_position += move.normalized() * speed * delta
+		free_camera.rotation = Vector3(free_pitch, free_yaw, 0.0)
 
 
 func _update_hud() -> void:
@@ -764,6 +1055,27 @@ func _update_hud() -> void:
 	hud_throttle.text = "THR %d%%" % int(throttle * 100.0)
 	_update_carrier_marker()
 	glide_path.visible = landing_mode and aircraft_state == "airborne"
+	if world != null:
+		var sector: int = clampi(world.sector_index_for_z(jet.position.z), 0, WorldMap.SECTOR_COUNT - 1)
+		hud_sector.text = "#%02d / 10  %s" % [sector + 1, WorldMap.SECTOR_NAMES[sector]]
+		var ground: float = world.get_height(jet.position.x, jet.position.z)
+		if jet.position.z < -33220.0:
+			ground = maxf(ground, 0.0)
+		hud_progress.text = "CHECKPOINTS %d / %d     AGL %d M" % [world.reached_count(), WorldMap.SECTOR_COUNT, int(maxf(jet.position.y - ground, 0.0))]
+		if aircraft_state == "parked":
+			hud_objective.text = "SPACE CATAPULT LAUNCH  |  T DECK TAKEOFF ROLL  |  1-0 FAST JUMP"
+		elif aircraft_state == "landed":
+			hud_objective.text = "CARRIER RECOVERED  |  R RESTART"
+		elif aircraft_state == "crashed":
+			hud_objective.text = "R RESTART"
+		else:
+			var next_index: int = world.next_checkpoint_index()
+			if next_index >= 0:
+				var gate: Vector3 = world.get_checkpoint_position(next_index)
+				var dist: float = jet.global_position.distance_to(gate)
+				hud_objective.text = "NEXT GATE  #%02d  %s   %.1f KM" % [next_index + 1, WorldMap.SECTOR_NAMES[next_index], dist / 1000.0]
+			else:
+				hud_objective.text = "ALL CHECKPOINTS CLEARED  |  RETURN TO CARRIER  |  L LAND MODE"
 
 
 func _update_carrier_marker() -> void:
@@ -797,16 +1109,46 @@ func _update_carrier_marker() -> void:
 
 
 func _update_afterburners() -> void:
-	var length: float = lerp(0.5, 4.2, throttle)
+	var length: float = lerp(0.55, 5.0, throttle)
 	for flame in afterburners:
 		flame.visible = throttle > 0.15
 		flame.position.z = JetModel.NOZZLE_Z + length * 0.5
 		var outer := flame.get_node("OuterFlame") as MeshInstance3D
-		outer.scale = Vector3(lerp(0.72, 1.25, throttle), length, lerp(0.72, 1.25, throttle))
+		outer.scale = Vector3(lerp(0.80, 1.40, throttle), length, lerp(0.80, 1.40, throttle))
 		var core := flame.get_node("BlueCore") as MeshInstance3D
 		core.position.z = length * 0.40
 		core.scale = Vector3(0.95, length * 0.84, 0.95)
 	for child in jet.get_children():
 		if child is OmniLight3D and child.name == "AfterburnerLight":
-			(child as OmniLight3D).visible = throttle > 0.15
-			(child as OmniLight3D).light_energy = lerp(1.0, 14.0, throttle)
+			var light := child as OmniLight3D
+			light.visible = throttle > 0.15
+			light.light_energy = lerp(1.0, 14.0, throttle)
+	for glow_node in nozzle_glows:
+		if is_instance_valid(glow_node):
+			glow_node.visible = throttle > 0.12
+
+
+func _update_audio() -> void:
+	if engine_audio == null:
+		return
+	var engine_volume := -60.0
+	var engine_pitch := 0.55
+	if aircraft_state == "parked" or aircraft_state == "landed":
+		engine_volume = -27.0
+		engine_pitch = 0.55
+	elif aircraft_state != "crashed":
+		engine_volume = lerpf(-25.0, -15.0, throttle)
+		engine_pitch = lerpf(0.62, 1.28, throttle) + clampf(airspeed / AIRSPEED_MAX, 0.0, 1.0) * 0.12
+	engine_audio.volume_db = engine_volume
+	engine_audio.pitch_scale = engine_pitch
+
+	var wind_norm := clampf((airspeed - AIRSPEED_MIN) / (AIRSPEED_MAX - AIRSPEED_MIN), 0.0, 1.0)
+	if aircraft_state == "airborne":
+		wind_audio.volume_db = lerpf(-48.0, -15.0, wind_norm)
+	else:
+		wind_audio.volume_db = -60.0
+	wind_audio.pitch_scale = lerpf(0.78, 1.32, wind_norm)
+
+	var rumble := clampf((throttle - 0.62) / 0.38, 0.0, 1.0) if aircraft_state == "airborne" else 0.0
+	rumble_audio.volume_db = lerpf(-60.0, -13.0, rumble)
+	rumble_audio.pitch_scale = lerpf(0.72, 1.28, throttle)

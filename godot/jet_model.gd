@@ -1,8 +1,10 @@
 extends RefCounted
 
-const NOZZLE_X := 0.78
-const NOZZLE_Y := -0.10
-const NOZZLE_Z := 5.88
+const MODEL_SCALE := 1.22
+const GEAR_OFFSET := 1.22
+const NOZZLE_X := 0.78 * 1.22
+const NOZZLE_Y := -0.10 * 1.22
+const NOZZLE_Z := 5.88 * 1.22
 
 
 static func build() -> Node3D:
@@ -17,6 +19,7 @@ static func build() -> Node3D:
 	_create_tail_surfaces(root, materials)
 	_create_wing_stores(root, materials)
 	_create_details(root, materials)
+	root.scale = Vector3.ONE * MODEL_SCALE
 	return root
 
 
@@ -80,6 +83,14 @@ static func _make_materials() -> Dictionary:
 	missile_dark.roughness = 0.4
 	missile_dark.cull_mode = BaseMaterial3D.CULL_DISABLED
 
+	var nozzle_glow := StandardMaterial3D.new()
+	nozzle_glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	nozzle_glow.albedo_color = Color(1.0, 0.52, 0.18)
+	nozzle_glow.emission_enabled = true
+	nozzle_glow.emission = Color(1.0, 0.36, 0.10)
+	nozzle_glow.emission_energy_multiplier = 1.7
+	nozzle_glow.cull_mode = BaseMaterial3D.CULL_DISABLED
+
 	return {
 		"camo": camo,
 		"dark": dark,
@@ -90,6 +101,7 @@ static func _make_materials() -> Dictionary:
 		"exhaust": exhaust,
 		"missile_body": missile_body,
 		"missile_dark": missile_dark,
+		"nozzle_glow": nozzle_glow,
 	}
 
 
@@ -198,6 +210,20 @@ static func _create_nozzle(root: Node3D, side: float, materials: Dictionary) -> 
 	throat.material_override = materials["exhaust"]
 	nozzle.add_child(throat)
 
+	var glow := MeshInstance3D.new()
+	glow.name = "NozzleGlow"
+	var glow_mesh := CylinderMesh.new()
+	glow_mesh.top_radius = 0.24
+	glow_mesh.bottom_radius = 0.24
+	glow_mesh.height = 0.02
+	glow_mesh.radial_segments = 18
+	glow.mesh = glow_mesh
+	glow.rotation_degrees.x = 90.0
+	glow.position.z = 5.90
+	glow.material_override = materials["nozzle_glow"]
+	glow.visible = false
+	nozzle.add_child(glow)
+
 	var petal_count := 12
 	for index in petal_count:
 		var angle := TAU * float(index) / float(petal_count)
@@ -277,6 +303,11 @@ static func _create_canopy(root: Node3D, materials: Dictionary) -> void:
 	hud.material_override = materials["panel_dark"]
 	root.add_child(hud)
 
+	var canopy_hinge := Node3D.new()
+	canopy_hinge.name = "CanopyHinge"
+	canopy_hinge.position = Vector3(0.0, 0.52, -1.38)
+	root.add_child(canopy_hinge)
+
 	var canopy := MeshInstance3D.new()
 	canopy.name = "Canopy"
 	var canopy_mesh := SphereMesh.new()
@@ -286,9 +317,9 @@ static func _create_canopy(root: Node3D, materials: Dictionary) -> void:
 	canopy_mesh.rings = 16
 	canopy.mesh = canopy_mesh
 	canopy.scale = Vector3(0.36, 0.35, 0.98)
-	canopy.position = Vector3(0.0, 0.43, -2.25)
+	canopy.position = Vector3(0.0, -0.09, -0.87)
 	canopy.material_override = materials["glass"]
-	root.add_child(canopy)
+	canopy_hinge.add_child(canopy)
 
 	var sill := MeshInstance3D.new()
 	sill.name = "CanopySill"
@@ -300,6 +331,70 @@ static func _create_canopy(root: Node3D, materials: Dictionary) -> void:
 	root.add_child(sill)
 
 
+static func _wing_sample(rows: Array, span_abs: float) -> Dictionary:
+	var prev: Dictionary = rows[0]
+	if span_abs <= float(prev["span"]):
+		return prev.duplicate()
+	for row in rows:
+		var cur: Dictionary = row
+		var cs := float(cur["span"])
+		if span_abs <= cs:
+			var ps := float(prev["span"])
+			var f := clampf((span_abs - ps) / maxf(cs - ps, 0.0001), 0.0, 1.0)
+			return {
+				"span": span_abs,
+				"le": lerpf(float(prev["le"]), float(cur["le"]), f),
+				"te": lerpf(float(prev["te"]), float(cur["te"]), f),
+				"y": lerpf(float(prev["y"]), float(cur["y"]), f),
+				"th": lerpf(float(prev["th"]), float(cur["th"]), f),
+			}
+		prev = cur
+	return prev.duplicate()
+
+
+static func _mesh_from_rows(rows: Array, side: float) -> ArrayMesh:
+	var mirrored := []
+	for row in rows:
+		var r: Dictionary = row
+		mirrored.append(_sec(
+			float(r["span"]) * side,
+			float(r["le"]),
+			float(r["te"]),
+			float(r["y"]),
+			float(r["th"])
+		))
+	return _build_wing_mesh(mirrored)
+
+
+static func _hinged_surface(parent: Node3D, surface_name: String, pivot_pos: Vector3, mesh: Mesh, material: Material) -> Node3D:
+	var pivot := Node3D.new()
+	pivot.name = surface_name
+	pivot.position = pivot_pos
+	parent.add_child(pivot)
+	var skin := _add_mesh(pivot, "SurfaceSkin", mesh, material)
+	skin.position = -pivot_pos
+	return pivot
+
+
+static func _control_rows(rows: Array, spans: Array, hinge_fraction: float, thickness_scale: float) -> Array:
+	var out := []
+	for span_value in spans:
+		var s := float(span_value)
+		var sample := _wing_sample(rows, s)
+		var le := float(sample["le"])
+		var te := float(sample["te"])
+		var chord := te - le
+		var hinge := le + chord * hinge_fraction
+		out.append({
+			"span": s,
+			"le": hinge,
+			"te": te,
+			"y": float(sample["y"]),
+			"th": maxf(float(sample["th"]) * thickness_scale, 0.02),
+		})
+	return out
+
+
 static func _create_wings(root: Node3D, materials: Dictionary) -> void:
 	var wing_sections := [
 		_sec(0.80, -1.55, 3.55, 0.00, 0.24),
@@ -308,18 +403,28 @@ static func _create_wings(root: Node3D, materials: Dictionary) -> void:
 		_sec(3.80, 2.15, 3.88, -0.06, 0.075),
 		_sec(4.30, 2.75, 3.80, -0.07, 0.035),
 	]
+	var main_rows := []
+	for row in wing_sections:
+		var r: Dictionary = row
+		var chord := float(r["te"]) - float(r["le"])
+		main_rows.append(_sec(float(r["span"]), float(r["le"]), float(r["te"]) - chord * 0.25, float(r["y"]), float(r["th"])))
+	var flap_rows := _control_rows(wing_sections, [1.05, 1.95, 2.85], 0.76, 0.82)
+	var aileron_rows := _control_rows(wing_sections, [2.85, 3.55, 4.30], 0.76, 0.82)
 	for side in [-1.0, 1.0]:
-		var mirrored := []
-		for section in wing_sections:
-			mirrored.append(_sec(
-				float(section["span"]) * side,
-				float(section["le"]),
-				float(section["te"]),
-				float(section["y"]),
-				float(section["th"])
-			))
 		var wing_name := "WingRight" if side > 0.0 else "WingLeft"
-		_add_mesh(root, wing_name, _build_wing_mesh(mirrored), materials["camo"])
+		_add_mesh(root, wing_name, _mesh_from_rows(main_rows, side), materials["camo"])
+
+		var flap_start := _wing_sample(wing_sections, 1.05)
+		var flap_chord := float(flap_start["te"]) - float(flap_start["le"])
+		var flap_pivot := Vector3(side * 1.05, float(flap_start["y"]), float(flap_start["te"]) - flap_chord * 0.24)
+		var flap_name := "FlapRight" if side > 0.0 else "FlapLeft"
+		_hinged_surface(root, flap_name, flap_pivot, _mesh_from_rows(flap_rows, side), materials["camo"])
+
+		var ail_start := _wing_sample(wing_sections, 2.85)
+		var ail_chord := float(ail_start["te"]) - float(ail_start["le"])
+		var ail_pivot := Vector3(side * 2.85, float(ail_start["y"]), float(ail_start["te"]) - ail_chord * 0.24)
+		var ail_name := "AileronRight" if side > 0.0 else "AileronLeft"
+		_hinged_surface(root, ail_name, ail_pivot, _mesh_from_rows(aileron_rows, side), materials["camo"])
 
 
 static func _create_tail_surfaces(root: Node3D, materials: Dictionary) -> void:
@@ -329,17 +434,9 @@ static func _create_tail_surfaces(root: Node3D, materials: Dictionary) -> void:
 		_sec(2.62, 5.05, 5.60, -0.17, 0.040),
 	]
 	for side in [-1.0, 1.0]:
-		var mirrored := []
-		for section in stabilator_sections:
-			mirrored.append(_sec(
-				float(section["span"]) * side,
-				float(section["le"]),
-				float(section["te"]),
-				float(section["y"]),
-				float(section["th"])
-			))
-		var stab_name := "HorizontalTailRight" if side > 0.0 else "HorizontalTailLeft"
-		_add_mesh(root, stab_name, _build_wing_mesh(mirrored), materials["camo"])
+		var pivot_pos := Vector3(side * 0.72, -0.16, 4.56)
+		var pivot := _hinged_surface(root, "TailplaneRight" if side > 0.0 else "TailplaneLeft", pivot_pos, _mesh_from_rows(stabilator_sections, side), materials["camo"])
+		pivot.set_meta("is_tailplane", true)
 
 	var fin_sections := [
 		_sec(0.0, 2.35, 5.30, 0.0, 0.100),
@@ -347,16 +444,27 @@ static func _create_tail_surfaces(root: Node3D, materials: Dictionary) -> void:
 		_sec(1.8, 4.35, 5.50, 0.0, 0.050),
 		_sec(2.55, 4.95, 5.52, 0.0, 0.025),
 	]
-	var fin_mesh := _build_wing_mesh(fin_sections)
+	var fin_main_rows := []
+	for row in fin_sections:
+		var r: Dictionary = row
+		var chord := float(r["te"]) - float(r["le"])
+		fin_main_rows.append(_sec(float(r["span"]), float(r["le"]), float(r["te"]) - chord * 0.20, float(r["y"]), float(r["th"])))
+	var rudder_rows := _control_rows(fin_sections, [0.0, 0.9, 1.8, 2.55], 0.80, 0.86)
 	for side in [-1.0, 1.0]:
 		var fin := Node3D.new()
 		fin.name = "VerticalFinRight" if side > 0.0 else "VerticalFinLeft"
 		fin.position = Vector3(side * 0.86, 0.28, 0.0)
 		fin.rotation_degrees.z = 90.0 - side * 22.0
 		root.add_child(fin)
-		_add_mesh(fin, "FinSkin", fin_mesh, materials["camo"])
+		_add_mesh(fin, "FinSkin", _build_wing_mesh(fin_main_rows), materials["camo"])
 		_add_tail_number(fin, 0.082, Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, 1.0))
 		_add_tail_number(fin, -0.082, Vector3(0.0, -1.0, 0.0), Vector3(0.0, 0.0, -1.0))
+		var base := _wing_sample(fin_sections, 0.0)
+		var base_chord := float(base["te"]) - float(base["le"])
+		var hinge_z := float(base["le"]) + base_chord * 0.80
+		var rudder_pivot := Vector3(0.0, 0.0, hinge_z)
+		var rudder_name := "RudderRight" if side > 0.0 else "RudderLeft"
+		_hinged_surface(fin, rudder_name, rudder_pivot, _build_wing_mesh(rudder_rows), materials["camo"])
 
 
 static func _add_tail_number(fin: Node3D, surface_offset: float, z_axis: Vector3, x_axis: Vector3) -> void:
